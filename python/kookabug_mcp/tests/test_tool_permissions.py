@@ -110,6 +110,9 @@ CASES: dict[str, list[dict[str, Any]]] = {
                         {"window": "@game", "point": [10, 10], "wait_ms": 0}],
     "kb_question_wait": [{"id": "u-20261115-000000-abcd", "wait_ms": 0}],
     "kb_wiki_read": [{"path": "wiki/environment.md"}],
+    # UX14: 테스트 계정 값 만들기 (knowledge 변경)
+    "kb_test_account_create": [{"keys": [{"key": "login.id"}]},
+                               {"keys": [{"key": "login.id", "max_length": 8}], "replace": True}],
     "kb_job_progress": [{"step": 1, "total": 4, "title": "이어 받기"},
                         {"step": 2, "total": 4, "title": "걷기", "doing": "타이틀 터치"}],
 }  # fmt: skip
@@ -222,6 +225,8 @@ class RecordingLink:
                               "secret_keys": [], "answered": False, "waited_ms": 0},
             "wiki.read": {"path": "wiki/environment.md", "text": "x", "sha256": "0" * 64},
             "job.progress": {"job": "j-20261109-000000-abcd", "step": 1, "total": 4},
+            "test_account.create": {"accounts": [{"key": "login.id", "value": "kb1117abcd",
+                                                  "replaced": False}], "answered": []},
         }[method]  # fmt: skip
 
     def enable(self, toolsets: list[str]) -> dict[str, Any]:

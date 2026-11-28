@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
 
-from kookabug_core.win import Job, Process, ProcessId
+from kookabug_core.win import Job, Process, ProcessId, resume_suspended
 from kookabug_platform.errors import LAUNCH_FAILED, PlatformError
 from kookabug_platform.win32 import kernel32, user32
 from kookabug_platform.win32._ffi import last_error_text
@@ -36,6 +36,7 @@ __all__ = [
     "close",
     "family",
     "launch",
+    "launch_kept",
     "live_created",
     "parent_pids",
     "process_windows",
@@ -97,6 +98,60 @@ def launch(
     except BaseException:
         kernel32.CloseHandle(info.hProcess)
         raise
+
+
+_CREATE_SUSPENDED: Final = 0x00000004
+_CREATE_BREAKAWAY_FROM_JOB: Final = 0x01000000
+_ERROR_ACCESS_DENIED: Final = 5
+
+
+def launch_kept(
+    path: str | Path, args: Sequence[str] = (), *, cwd: str | Path | None = None, job_name: str
+) -> tuple[Process, Job | None]:
+    """실행이 끝나도 남길 게임 띄우기 (UX16 E1 `keep_game`): 실행 Job 밖으로(`CREATE_BREAKAWAY_FROM_
+    JOB` — 감독자가 그 실행 Job에 `BREAKAWAY_OK`를 줬다) 멈춘 채 띄워 이 게임만의 이름 있는 Job
+    (`KILL_ON_JOB_CLOSE` 아님 — daemon이 이어받아 끈다, daemon이 띄운 게임과 같은 꼴)에 넣고 이어
+    돌린다. 빠져나가기가 막혔으면(바깥 Job이 허락하지 않음) 보통 띄우기로 — (프로세스, None).
+    """
+    command = subprocess.list2cmdline([str(path), *args])
+    cmdline = ctypes.create_unicode_buffer(command)
+    startup = kernel32.STARTUPINFOW()
+    startup.cb = ctypes.sizeof(startup)
+    info = kernel32.PROCESS_INFORMATION()
+    flags = kernel32.CREATE_NO_WINDOW | _CREATE_SUSPENDED | _CREATE_BREAKAWAY_FROM_JOB
+    ok = kernel32.CreateProcessW(
+        None,
+        cmdline,
+        None,
+        None,
+        False,
+        flags,
+        None,
+        None if cwd is None else str(cwd),
+        ctypes.byref(startup),
+        ctypes.byref(info),
+    )
+    if not ok:
+        if ctypes.get_last_error() == _ERROR_ACCESS_DENIED:
+            return launch(path, args, cwd=cwd), None
+        raise PlatformError(LAUNCH_FAILED, f"{command}을 띄울 수 없다: {last_error_text()}")
+    kernel32.CloseHandle(info.hThread)
+    try:
+        proc = Process(info.hProcess, info.dwProcessId)
+    except BaseException:
+        kernel32.CloseHandle(info.hProcess)
+        raise
+    job: Job | None = None
+    try:
+        job = Job.create(job_name, kill_on_close=False)
+        job.assign(proc.pid)
+    except OSError:
+        if job is not None:
+            job.close()
+        job = None  # 이 프로세스 하나만 이어받는다 (런처가 띄운 아래 프로세스는 따라가지 못함)
+    finally:
+        resume_suspended(proc.pid)
+    return proc, job
 
 
 def candidate_pids(process: Process | int, job: Job | None = None) -> list[int]:

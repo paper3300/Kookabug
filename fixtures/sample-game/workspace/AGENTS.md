@@ -14,9 +14,20 @@
   (스크린샷)·`kb_run_compare`(지난 성공과 비교)
 - 비밀값(비밀번호·토큰)을 파일·그래프에 쓰지 않는다. 그래프에서는 `{"$secret": "키"}`로 가리킨다
 - 플러그인 설치·제거·준비와 개발 모듈(`--plugin-module`) 실행은 사람만 한다 (에이전트 도구 없음)
-- 게임 화면 탐색은 `kb_explore_start` → 캡처 → `kb_screen_identify` → 처음이면 `kb_screen_save` →
-  입력 → 반복 → `kb_explore_end`. 결과는 `screens/_explored/`에 쌓이고 사람이 확인해 옮긴다.
-  되돌릴 수 없는 동작은 누르지 말고 `untried`로 남긴다. 비밀값 칸은 클릭한 뒤 입력한다
+- 작업을 시작하면 `kb_knowledge_search`로 관련 지식·위키(`wiki/`)를 먼저 찾는다(`kb_project_info`의
+  위키 목록도 본다). 치트·조작 방법을 새로 알아내면 위키에 쓰고, 치트는 지식 항목(치트)으로도
+  더한다(채택은 사람)
+- 실행을 시작했으면 할 다른 일이 없을 때 `kb_run_status` `wait_ms=600000` 한 번으로 기다린다
+  (끝나거나 주의 사건이면 돌아온다). `kb_run_events` 폴링·`kb_screen_capture`로 진행을 지켜보지
+  않는다(실패 분석 때만). 테스트를 준비 단계로 쓰고 이어서 조작하면 `kb_run_start`
+  `keep_game: true` — 다시 띄우고 재로그인하면 게임 서버에 남은 세션 때문에 다른 화면이 나올 수
+  있다. `keep_game` 없이 돌린 실행의 게임은 끝나면 꺼진다(그때만 `kb_app_launch`로 다시 띄운다)
+- 게임 조작은 대화 작업에서도 `kb_explore_step`으로 한다(탐색 세션이 없으면 자동 기록 세션이 열려
+  화면 지도에 남는다). 처음 보는 화면(`new_screen`·`unknown_screen`)은 `kb_screen_save`로 저장한다 —
+  지도에 바로 반영된다. 되돌릴 수 없는 동작은 누르지 말고 `untried`로 남긴다. 비밀값 칸은 클릭한 뒤
+  입력한다. 글자 입력이 화면에 안 나타나면(게임 콘솔 등) `method: keys`
+- 같은 게임 실행 파일의 다른 프로세스 경고(`foreign_game_pids`·`foreign_game_process`)는 다른 작업·
+  사람이 띄운 바깥 원인일 수 있다 — 끄지 않고 보고에 적는다
 - 지식(`knowledge/`)은 `kb_knowledge_apply` 연산(add·revise·supersede·mark_conflicted·
   attach_evidence·set_status)으로만 바꾼다. 근거는 원본·증거 묶음·실행이다(위키·주장은 근거가
   아니다). 사람 근거·치트 채택·미지수 답은 사람만 쓴다. 산문은 `kb_wiki_write`(`wiki/`)로 쓴다

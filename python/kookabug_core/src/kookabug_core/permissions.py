@@ -118,6 +118,8 @@ TOOLS: Final[Mapping[str, ToolInfo]] = {
     # UX7 B·F: 질문 답 기다리기(값 없이 상태만)·위키 페이지 읽기(sha256)
     **_tools("knowledge", False, "kb_question_wait", "kb_wiki_read"),
     **_tools("knowledge", True, "kb_knowledge_apply", "kb_wiki_write"),
+    # UX14: 테스트 계정 값을 만들어 비밀값에 저장 (팀 정책이 켜져 있을 때만)
+    **_tools("knowledge", True, "kb_test_account_create"),
     **_tools("cases", False, "kb_case_list", "kb_case_get", "kb_triage_signals"),
     **_tools(
         "cases", True,

@@ -36,8 +36,9 @@ FOLDERS: Final = {
     "screens/": "화면 지도 (*.screen.json, screens 툴셋)",
     "runs/": "실행 기록 (읽기 전용, run 툴셋)",
 }
-MAX_WAIT_MS: Final = 60_000
 QUESTION_WAIT_MAX_MS: Final = 600_000
+MAX_WAIT_MS: Final = QUESTION_WAIT_MAX_MS
+"""`kb_run_status` 기다림 상한 (UX16 A1 — 질문 기다리기와 같다)."""
 STEP_WAIT_MAX_MS: Final = 60_000
 GAME: Final = "@game"
 
@@ -123,6 +124,17 @@ WINDOW: Final = {
     "주 창 — 로그인 뒤 제목이 바뀌어도 같은 게임이면 붙는다)",
 }
 POINT: Final = {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}
+TYPE_METHOD: Final = {
+    "enum": ["unicode", "keys"],
+    "description": "text·secret을 보내는 방법: unicode(기본, 글자 그대로) | keys(글자마다 키 "
+    "누르기·떼기, 필요하면 shift)",
+}
+METHOD_HINT: Final = (
+    "게임 콘솔처럼 글자 입력이 화면에 안 나타나면 method keys — 글자마다 지금 자판의 키를 "
+    "누르고 뗀다(한 줄 한 번에). 자판에 없는 글자는 거부한다. 한국어 입력기가 켜진 창에서는 "
+    "한글로 바뀔 수 있다"
+)
+MAP_HINT: Final = "화면 지도를 남기려면 kb_explore_step으로 조작한다"
 
 
 def _ops(min_items: int) -> dict[str, Any]:
@@ -194,7 +206,17 @@ def _project_info(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
         "job": qa["job"],
     }
     on = ", ".join(t for t in TOOLSETS if t in enabled)
-    return ok_result(f"워크스페이스 {info['root']} · 켜진 툴셋 {on}", data)
+    head = f"워크스페이스 {info['root']} · 켜진 툴셋 {on}"
+    wiki = qa.get("wiki")
+    if isinstance(wiki, dict):
+        # UX16 C2: 앞 작업이 남긴 위키 페이지 (관련 페이지는 kb_knowledge_search·kb_wiki_read로)
+        data["wiki"] = wiki
+        if wiki.get("total"):
+            head += (
+                f" · 위키 페이지 {wiki['total']}개(wiki.pages) — 작업 전에 kb_knowledge_search로 "
+                "관련 위키·지식을 찾는다"
+            )
+    return ok_result(head, data)
 
 
 def _toolset_enable(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
@@ -308,6 +330,26 @@ def _node_search(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
     return ok_result(f"노드 타입 {len(found)}개", {"nodes": found})
 
 
+def _progress_text(status: Mapping[str, Any]) -> str:
+    """진행 요약 (UX16 A1): 지금 노드·경과·주의 사건 — kb_run_events를 따로 볼 일을 줄인다."""
+    found = status.get("progress")
+    if not isinstance(found, dict):
+        return ""
+    parts: list[str] = []
+    elapsed = found.get("elapsed_ms")
+    if isinstance(elapsed, int):
+        parts.append(f"경과 {elapsed // 1000}초")
+    if status.get("state") == "running" and found.get("node"):
+        parts.append(f"지금 {found['node']}")
+    text = f" · {' · '.join(parts)}" if parts else ""
+    attention = found.get("attention") or []
+    if found.get("new_attention") and status.get("state") == "running":
+        text += " — 주의 사건이 생겨 일찍 돌려줬다(실행은 계속 중)"
+    if attention:
+        text += "\n주의: " + " / ".join(str(a) for a in attention)
+    return text
+
+
 def _run_status(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
     run = args.get("run")
     if run is None:
@@ -318,11 +360,14 @@ def _run_status(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
     params: dict[str, Any] = {"run_id": str(run)}
     if wait_ms > 0:
         params["wait_ms"] = wait_ms
+    if "until" in args:
+        params["until"] = args["until"]
     status = link.call("run.status", params, timeout=wait_ms / 1000 + 60)
     outcome = status.get("outcome") or {}
     verdict = outcome.get("verdict", "진행 중") if isinstance(outcome, dict) else "진행 중"
     data = dict(status)
     summary = f"실행 {run}: {status['state']} ({verdict})"
+    summary += _progress_text(status)
     if status["state"] == "ended" and verdict != "pass":
         # 실패 요약: 실패 위치·오류·증거 파일·지난 성공
         failure = _daemon(link, "run.failure", {"run_id": str(run)})
@@ -429,18 +474,34 @@ ATTACH_SKIPS: Final = (
 """붙여 실행이 대신하는 노드 (UX7 D, `executor.AttachStart`). 다른 서브그래프는 그대로 돈다."""
 
 
+def _foreign_note(result: Mapping[str, Any]) -> str:
+    """UX16 F1: 시작 전에 이미 떠 있던 같은 실행 파일의 낯선 프로세스 경고 한 줄 (거부 아님)."""
+    pids = result.get("foreign_game_pids") or []
+    if not pids:
+        return ""
+    names = ", ".join(str(p) for p in pids)
+    return (
+        f"\n경고: 같은 게임 실행 파일의 다른 프로세스(PID {names})가 이미 떠 있다 — 다른 "
+        "작업·사람이 띄운 것일 수 있다(Kookabug은 끄지 않는다). 창이 사라지거나 로그인이 "
+        "튕기면 이것부터 의심한다"
+    )
+
+
 def _run_start(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
     params: dict[str, Any] = {"path": args["path"], "idempotency_key": args["idempotency_key"]}
-    for key in ("profile", "deadline_ms", "settings", "basis", "attach", "from_node"):
+    for key in ("profile", "deadline_ms", "settings", "basis", "attach", "from_node", "keep_game"):
         if key in args:
             params[key] = args[key]
     started = _daemon(link, "run.start", params)
     data = {"run": started["run_id"], **started}
     how = ""
+    if args.get("keep_game") and not args.get("attach"):
+        how += " — 끝나도 이 실행이 띄운 게임을 끄지 않고 이 연결의 @game으로 넘긴다(keep_game)"
+    how += _foreign_note(started)
     if args.get("attach"):
         # UX12 2c: 붙여 실행이 대신하는(건너뛰는) 노드를 결과에 분명히 둔다
         data["attach_skips"] = list(ATTACH_SKIPS)
-        how = (
+        how += (
             " — 붙여 실행(근거 아님). 게임 실행·종료 노드와 게임 실행·종료 서브그래프 호출은 "
             "건너뛴다(attach_skips) — 그 서브그래프를 확인하려면 보통 실행"
         )
@@ -464,7 +525,15 @@ def _run_events(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
     found = _daemon(link, "run.events", params)
     more = " (더 있음 — after_seq로 이어 받는다)" if found["truncated"] else ""
     shown = "" if found["classified"] else " · 분류 없는 옛 기록이라 안전 필드만"
-    return ok_result(f"이벤트 {len(found['events'])}개{more}{shown}", found)
+    head = f"이벤트 {len(found['events'])}개{more}{shown}"
+    unfiltered = "kinds" not in args and "step" not in args and not found["truncated"]
+    if unfiltered and not any(e.get("event") == "run.end" for e in found["events"]):
+        # UX16 A2: 진행 확인 폴링을 줄인다 (실행이 아직 도는지는 이벤트로 본다 — run.end 없음)
+        head += (
+            "\n실행 중이면 — 끝까지 기다리려면 kb_run_status wait_ms=600000 한 번으로 기다린다"
+            "(주의 사건이 생기면 일찍 돌아온다). 이 도구는 진행 확인 폴링용이 아니다"
+        )
+    return ok_result(head, found)
 
 
 def _cache_file(link: DaemonLink, name: str) -> bytes:
@@ -653,7 +722,7 @@ def _screen_link(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
 def _explore_step(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
     keys = (
         "window", "point", "target", "button", "count", "keys", "text", "secret", "select_all",
-        "wait_ms",
+        "method", "wait_ms",
     )  # fmt: skip
     params = {k: args[k] for k in keys if k in args}
     wait_ms = int(args.get("wait_ms", 10_000))
@@ -675,12 +744,29 @@ def _explore_step(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
             else f" · 이동 대기 {moved['from']} → (새 화면 저장 때 채움)"
         )
     new = " · 처음 보는 화면 — kb_screen_save(key)로 저장한다" if got["new_screen"] else ""
+    if not new and got.get("unknown_screen"):
+        # UX16 D2: 맞는 화면 없음 (확인 못 한 화면만 있음)
+        new = " · 맞는 화면 없음 — 처음 보는 화면이면 kb_screen_save(key)로 지도에 남긴다"
     swapped = " · 같은 게임의 다른 창으로 바뀜" if got.get("window_changed") else ""
+    auto = got.get("explore_session")
+    opened = ""
+    if isinstance(auto, dict) and auto.get("opened"):
+        # UX16 D1: 세션 없이 걸어 자동으로 연 탐색 세션 (이동·화면이 지도에 남는다)
+        opened = (
+            f" · 자동으로 연 탐색 세션 {auto['id']} — 이후 걸음의 이동을 화면 지도에 자동 기록"
+            "(kb_explore_end로 닫는다)"
+        )
+        replaced = auto.get("replaced")
+        if isinstance(replaced, dict):
+            # 스텝 예산을 다 썼거나 한동안 걸음이 없어 닫은 지난 자동 세션 (UX16 검수 1 Mid)
+            why = "스텝 예산을 다 써" if replaced.get("reason") == "budget" else "15분 걸음이 없어"
+            opened += f" · 지난 자동 기록 세션 {replaced.get('id')}은(는) {why} 닫았다"
     head = (
         f"{got['window']} 한 걸음 (frame_id {frame['frame_id']}, "
         f"{'바뀜' if got['changed'] else '안 바뀜'} {got['waited_ms']}ms) · 맞는 화면: {names}"
-        f"{move_text}{new}{swapped}"
+        f"{move_text}{new}{swapped}{opened}"
     )
+    head += _keys_note(args, got.get("input"))
     protected = frame.get("protected")
     if isinstance(protected, dict):
         data["protected"] = protected
@@ -696,7 +782,16 @@ def _screen_save(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
     note = "" if got["shot"] == "saved" else f" (스크린샷 생략: {got.get('reason', '')})"
     also = ", ".join(m["node"] for m in got["also_matches"])
     also_note = f" — 같은 화면일 수 있음: {also}" if also else ""
-    return ok_result(f"{got['path']} 저장{note}{also_note}", got)
+    # UX15: 지도 자동 반영 결과 (사람 승격을 기다리지 않는다)
+    words = {"new": "지도에 추가", "merge": "기존 화면에 합침", "update": "지도 화면 고침"}
+    adopted = [
+        f"{i['key']} → {i['id']} {words.get(i.get('mode', ''), '')}".rstrip()
+        if "id" in i
+        else f"{i['key']} 반영 못 함({i.get('error', '')})"
+        for i in got.get("adopted") or []
+    ]
+    adopt_note = f" — {'; '.join(adopted)}" if adopted else ""
+    return ok_result(f"{got['path']} 저장{note}{also_note}{adopt_note}", got)
 
 
 # ---------------------------------------------------------------- 처리기 (control)
@@ -730,22 +825,47 @@ def _input_key(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
     return _control_done(f"'{args['window']}'에 키 {args['keys']}", done)
 
 
+KEYS_RISK: Final = (
+    " · method keys: 글자마다 키로 보냈다 — 한국어 입력기가 켜진 창이면 한글로 바뀌었을 수 있으니 "
+    "화면으로 확인한다"
+)
+
+
+def _keys_note(args: Mapping[str, Any], result: Any = None) -> str:
+    """`method: keys`로 글자를 보냈으면 입력기 위험 한 줄 (UX16 B). 보내기 직전 대상 창 입력기가
+    한글 모드로 읽혔으면 daemon 결과의 `warning`도 붙인다 (UX16 2라운드 B)."""
+    typed = "text" in args or "secret" in args
+    if not typed or args.get("method") != "keys":
+        return ""
+    warning = result.get("warning") if isinstance(result, Mapping) else None
+    return f" · 경고: {warning}{KEYS_RISK}" if isinstance(warning, str) and warning else KEYS_RISK
+
+
 def _input_type(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
     params: dict[str, Any] = {"window": args["window"]}
-    for key in ("text", "secret", "point", "target", "select_all"):
+    for key in ("text", "secret", "point", "target", "select_all", "method"):
         if key in args:
             params[key] = args[key]
     what = "비밀값 입력" if "secret" in args else "글자 입력"
     if "point" in args or "target" in args:
         what = f"칸 클릭 + {what}"
-    return _control_done(f"'{args['window']}'에 {what}", _daemon(link, "control.type", params))
+    sent = _daemon(link, "control.type", params)
+    done = _control_done(f"'{args['window']}'에 {what}", sent)
+    note = _keys_note(args, sent)
+    content = done.get("content") or []
+    if note and content and content[0].get("type") == "text":
+        # 결과 첫 줄(요약) 끝에 붙인다
+        first, sep, rest = str(content[0]["text"]).partition("\n")
+        content[0]["text"] = f"{first}{note}{sep}{rest}"
+    return done
 
 
 def _app_launch(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
     params = {"profile": args["profile"]} if "profile" in args else {}
     launched = _daemon(link, "app.launch", params)
     replaced = launched.get("replaced_pid")
-    note = f" — 이전에 띄운 게임 PID {replaced}는 끝냈다" if replaced else ""
+    note = f" — 떠 있던 같은 게임 PID {replaced}는 끝냈다" if replaced else ""
+    note += _foreign_note(launched)
     if launched.get("reused"):
         return ok_result(
             f"앱에서 띄운 게임이 떠 있어 새로 띄우지 않고 그 게임(PID {launched['pid']})을 "
@@ -762,7 +882,16 @@ def _knowledge_search(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, An
     params = {k: args[k] for k in ("query", "files", "limit") if k in args}
     found = _daemon(link, "knowledge.search", params)
     more = " (더 있음)" if found["truncated"] else ""
-    return ok_result(f"지식 항목 {len(found['matches'])}개{more}", found)
+    head = f"지식 항목 {len(found['matches'])}개{more}"
+    if "wiki" in found:
+        # UX16 C1: 위키 본문에서 맞은 곳 (같은 페이지는 몇 줄까지) — 페이지는 kb_wiki_read로 연다
+        wiki_more = " (더 있음)" if found.get("wiki_truncated") else ""
+        head += f" · 위키 {len(found['wiki'])}곳{wiki_more}"
+        pages = sorted({str(w["path"]) for w in found["wiki"]})
+        if pages:
+            rest = " 외" if len(pages) > 5 else ""
+            head += f" ({', '.join(pages[:5])}{rest} — kb_wiki_read로 연다)"
+    return ok_result(head, found)
 
 
 def _knowledge_get(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
@@ -788,11 +917,24 @@ def _question_wait(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
     params = {"id": args["id"], "wait_ms": wait_ms}
     got = link.call("question.wait", params, timeout=wait_ms / 1000 + 60)
     if got["answered"]:
-        keys = ", ".join(got["secret_keys"]) or "없음"
+        missing = got.get("missing_keys") or []
+        keys = ", ".join(k for k in got["secret_keys"] if k not in missing) or "없음"
         head = f"미지수 {got['id']} 답함 ({got['kind']}, 키: {keys}) — 이어서 진행한다"
+        if missing:
+            head += f" (선택 키 {', '.join(missing)}는 등록되지 않았다 — 그 키는 쓰지 않는다)"
     else:
         head = f"미지수 {got['id']} 아직 {got['state']} ({got['waited_ms']}ms 기다림)"
     return ok_result(head, got)
+
+
+def _test_account_create(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
+    params = {k: args[k] for k in ("keys", "replace") if k in args}
+    made = _daemon(link, "test_account.create", params)
+    keys = ", ".join(a["key"] for a in made["accounts"])
+    head = f'테스트 계정을 새로 만들었다 (키 {keys}) — 그래프·입력에는 {{"$secret": 키}}로 쓴다'
+    if made["answered"]:
+        head += f" · 계정 질문 {len(made['answered'])}개를 닫았다"
+    return ok_result(head, made)
 
 
 def _job_progress(link: DaemonLink, args: Mapping[str, Any]) -> dict[str, Any]:
@@ -892,7 +1034,8 @@ TOOL_DEFS: Final[tuple[ToolDef, ...]] = (
         "프로젝트 정보",
         "워크스페이스 루트·프로필·플러그인(설치된 것의 권한·환경 상태)·폴더 규칙, 툴셋(켜짐 여부·"
         "도구), 이 연결의 주체, 플레이북 판, 원본 상태, 자동화 정책(금지 동작·예산), 치트 설정, "
-        "작업 예산. 처음에 부른다. 플러그인 설치·제거·준비는 사람만 한다",
+        "작업 예산, 위키 페이지 목록(wiki — 최근 수정순 30개·전체 수). 처음에 부른다. 플러그인 "
+        "설치·제거·준비는 사람만 한다",
         _schema({}),
         _project_info,
     ),
@@ -947,10 +1090,20 @@ TOOL_DEFS: Final[tuple[ToolDef, ...]] = (
     ToolDef(
         "kb_run_status",
         "실행 상태",
-        "run을 주면 그 실행의 상태(wait_ms 동안 끝나기를 기다림 — 최대 60초, 끝나면 바로 "
-        "돌아온다. 짧은 간격으로 여러 번 묻지 말고 wait_ms를 크게 준다)와, 실패했으면 실패 요약"
-        "(실패 노드·오류·증거 파일·지난 성공). 없으면 최근 실행 목록. 실패 분석은 여기서 시작한다",
-        _schema({"run": RUN, "wait_ms": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_MS}}),
+        "run을 주면 그 실행의 상태와, 실패했으면 실패 요약(실패 노드·오류·증거 파일·지난 성공). "
+        "실행을 시작했고 할 다른 일이 없으면 wait_ms=600000 한 번으로 기다린다(최대 10분) — "
+        "끝나면, 또는 주의 사건(처리되지 않은 fail·오류·재시도 끝 실패·대상 창 바뀜·같은 실행 "
+        "파일의 낯선 프로세스 — 다음 노드를 이은 fail 갈래·재시도 뒤 성공은 아님)이 생기면 바로 "
+        "돌아온다(until: end면 끝날 때만). 결과 progress에 지금 노드·경과·마지막 "
+        "주의 사건이 있다 — kb_run_events 폴링·kb_screen_capture로 진행을 지켜보지 않는다. "
+        "run이 없으면 최근 실행 목록. 실패 분석은 여기서 시작한다",
+        _schema(
+            {
+                "run": RUN,
+                "wait_ms": {"type": "integer", "minimum": 0, "maximum": MAX_WAIT_MS},
+                "until": {"enum": ["attention", "end"]},
+            }
+        ),
         _run_status,
     ),
     ToolDef(
@@ -1070,7 +1223,11 @@ TOOL_DEFS: Final[tuple[ToolDef, ...]] = (
         "띄우지 않는다). 그래서 게임 실행·종료 서브그래프 자체는 붙여 실행으로 확인할 수 없다 — "
         "보통 실행으로. 다른 서브그래프는 그대로 돈다. from_node면 그 노드부터(고친 노드부터 다시 "
         "확인). 붙여 실행은 탐침(source agent_attach)이라 사건·채택 근거가 아니다 — 마지막 확인은 "
-        "처음부터 하는 보통 실행 1번",
+        "처음부터 하는 보통 실행 1번. keep_game: true면 실행이 끝나도(pass·fail·error) 이 실행이 "
+        "띄운 게임을 끄지 않고 이 연결의 @game으로 넘긴다 — 테스트를 준비 단계로 쓰고 이어서 "
+        "kb_explore_step·붙여 실행으로 조작할 때(다시 띄우고 재로그인하면 게임 서버에 남은 세션 "
+        "때문에 다른 화면이 나올 수 있다). 그래프의 게임 종료 노드는 그대로 끈다. 같은 게임 "
+        "실행 파일의 낯선 프로세스가 이미 떠 있으면 결과에 경고(foreign_game_pids)",
         _schema(
             {
                 "path": PATH,
@@ -1081,6 +1238,7 @@ TOOL_DEFS: Final[tuple[ToolDef, ...]] = (
                 "basis": {"enum": ["team", "working"]},
                 "attach": {"type": "boolean"},
                 "from_node": {"type": "string", "minLength": 1, "maxLength": 200},
+                "keep_game": {"type": "boolean"},
             },
             ("path", "idempotency_key"),
         ),
@@ -1097,7 +1255,8 @@ TOOL_DEFS: Final[tuple[ToolDef, ...]] = (
         "kb_run_events",
         "실행 이벤트",
         "실행 이벤트 (seq 순). 분류 없는 옛 기록은 판정·노드·출구·오류 코드·시각만. "
-        "step·kinds(예: step.end, log)로 거른다",
+        "step·kinds(예: step.end, log)로 거른다. 실패 분석용 — 진행 확인 폴링용이 아니다(실행 "
+        "중에는 kb_run_status wait_ms로 기다린다)",
         _schema(
             {
                 "run": RUN,
@@ -1162,7 +1321,7 @@ TOOL_DEFS: Final[tuple[ToolDef, ...]] = (
     ToolDef(
         "kb_input_click",
         "클릭",
-        "게임 창을 클릭한다 (point 또는 target)",
+        "게임 창을 클릭한다 (point 또는 target). " + MAP_HINT,
         _schema(
             {
                 "window": WINDOW,
@@ -1178,7 +1337,8 @@ TOOL_DEFS: Final[tuple[ToolDef, ...]] = (
     ToolDef(
         "kb_input_key",
         "키 누르기",
-        "키 조합을 한 번 누르고 뗀다 (누른 채 두기 없음)",
+        "키 조합을 한 번 누르고 뗀다 (누른 채 두기 없음). 글자 여러 개를 키로 보내려면 "
+        "kb_input_type method keys로 한 번에. " + MAP_HINT,
         _schema({"window": WINDOW, "keys": {"type": "string", "minLength": 1}}, ("window", "keys")),
         _input_key,
     ),
@@ -1186,7 +1346,10 @@ TOOL_DEFS: Final[tuple[ToolDef, ...]] = (
         "kb_input_type",
         "글자 입력",
         "글자를 입력한다. secret을 주면 그 비밀값(키 이름)의 값을 입력한다. 칸은 point(칸 "
-        "위치)를 함께 줘 클릭+입력을 한 번에 보낼 수 있다(select_all이면 클릭 뒤 ctrl+a)",
+        "위치)를 함께 줘 클릭+입력을 한 번에 보낼 수 있다(select_all이면 클릭 뒤 ctrl+a). "
+        + METHOD_HINT
+        + " "
+        + MAP_HINT,
         _schema(
             {
                 "window": WINDOW,
@@ -1195,6 +1358,7 @@ TOOL_DEFS: Final[tuple[ToolDef, ...]] = (
                 "point": POINT,
                 "target": PATH,
                 "select_all": {"type": "boolean"},
+                "method": TYPE_METHOD,
             },
             ("window",),
         ),
@@ -1206,7 +1370,9 @@ TOOL_DEFS: Final[tuple[ToolDef, ...]] = (
         "프로필의 게임을 띄운다 (설정 game.executable·game.args. 실행·녹화 중이면 거부). 띄운 "
         '게임은 window "@game"으로 부른다. 이 연결이 전에 띄운 게임이 살아 있으면 먼저 끝낸다'
         "(replaced_pid). 사람이 앱에서 띄운 게임이 떠 있으면 새로 띄우지 않고 그 게임을 @game으로 "
-        "쓴다(reused — 사람 게임은 끄지 않는다. kb_app_launch 없이도 @game은 그 게임이다). 창이 "
+        "쓴다(reused — 사람 게임은 끄지 않는다. kb_app_launch 없이도 @game은 그 게임이다). 같은 "
+        "게임은 하나만: 다른 Agent가 띄운 같은 게임도 끄고 띄우며, 다른 작업·탐색이 쓰는 중이면 "
+        "game_in_use. 그래프 실행의 게임 실행 노드도 떠 있는 게임을 끄고 새로 띄운다. 창이 "
         '안 보이거나 로딩 중이면 다시 띄우지 말고 kb_explore_step(window "@game", wait_ms)로 '
         "기다린다",
         _schema({"profile": {"type": "string"}}),
@@ -1219,14 +1385,21 @@ TOOL_DEFS: Final[tuple[ToolDef, ...]] = (
         "입력 하나(point·target 클릭, keys, text·secret — kb_input_*와 같은 인자, 또는 입력 "
         "없음) → 화면이 바뀌고 멈추기를 기다림(wait_ms, 입력이 있으면 기본 10초·최대 60초) → "
         "캡처(이미지) → 화면 판별(kb_screen_identify와 같음) → 탐색 세션이 열려 있으면 "
-        "'직전 화면 --입력--> 이번 화면' 이동을 직전 화면 카드에 tried로 자동 기록(입력 없는 "
-        "걸음에서 화면이 바뀌었으면 via wait — 로딩·컷신처럼 저절로 바뀜). 처음 보는 "
-        "화면이면 new_screen: true — kb_screen_save(key)로 저장하면 그 키로 이동의 to를 "
-        "채운다. 권한·금지 동작·입력 임대권·탐색 스텝 예산은 kb_input_*와 같다. "
+        "'직전 화면 --입력--> 이번 화면' 이동을 직전 화면 카드에 tried로 자동 기록(출발은 입력 "
+        "직전 화면의 판별 — 맞는 화면이 없으면 기록하지 않음. 입력 없는 걸음에서 화면이 "
+        "바뀌었으면 via wait — 로딩·컷신처럼 저절로 바뀜). 탐색 세션 없이 입력하면 판정 뒤 "
+        "자동 기록 세션을 열어(explore_session.implicit — 대화 작업의 자유 조작도 지도에 남음, "
+        "kb_explore_start가 닫고 새로 엶, 15분 걸음이 없거나 스텝 예산을 다 쓰면 다음 걸음이 "
+        "닫고 새로 엶 — explore_session.replaced) 같게 기록한다. kb_explore_start만 거부된 "
+        "정책에서도 자동 세션은 열린다(지도 기록이 목적 — 의도). 처음 보는 "
+        "화면이면 new_screen: true(맞는 화면이 없으면 unknown_screen: true) — "
+        "kb_screen_save(key)로 "
+        "저장하면 지도에 남고 그 키로 이동의 to를 채운다. 권한·금지 동작·입력 임대권·탐색 스텝 "
+        "예산은 kb_input_*와 같다. "
         "클릭(point)과 text·secret을 함께 주면 클릭+입력 한 걸음(로그인 칸은 이렇게 — "
         'select_all이면 ctrl+a 뒤 입력). window "@game"은 창이 아직 없거나 시작 화면 창이 '
         "닫히면 wait_ms 안에서 같은 게임의 본 창을 기다려 따라간다(window_changed) — 게임을 "
-        "다시 띄우지 않는다",
+        "다시 띄우지 않는다. " + METHOD_HINT,
         _schema(
             {
                 "window": WINDOW,
@@ -1238,6 +1411,7 @@ TOOL_DEFS: Final[tuple[ToolDef, ...]] = (
                 "text": {"type": "string"},
                 "secret": daemon_def("SecretKey"),
                 "select_all": {"type": "boolean"},
+                "method": TYPE_METHOD,
                 "wait_ms": {"type": "integer", "minimum": 0, "maximum": STEP_WAIT_MAX_MS},
             },
             ("window",),
@@ -1270,7 +1444,9 @@ TOOL_DEFS: Final[tuple[ToolDef, ...]] = (
     ToolDef(
         "kb_explore_start",
         "탐색 시작",
-        "게임 화면 탐색 세션을 연다 (결과는 screens/_explored/<세션>/, 사람이 확인해 옮긴다). "
+        "게임 화면 탐색 세션을 연다 (결과는 screens/_explored/<세션>/, 지도에 바로 반영). "
+        "세션 없이 "
+        "kb_explore_step으로 걸어 자동으로 열린 세션이 있으면 그것을 닫고 새로 연다. "
         "순서: kb_explore_step(입력 없이)로 첫 화면 → 처음이면 kb_screen_save → "
         "kb_explore_step(입력)으로 한 걸음씩(이동은 자동 기록) → 반복 → kb_explore_end. 되돌릴 수 "
         "없는 동작(구매·삭제)은 누르지 말고 moves에 untried로 남긴다. 비밀값 칸은 클릭한 뒤 "
@@ -1302,7 +1478,9 @@ TOOL_DEFS: Final[tuple[ToolDef, ...]] = (
         "또는 wait {})·to(화면 키)·status(tried·untried). kb_explore_step이 이동을 자동 기록하므로 "
         "보통 moves는 untried만 직접 쓴다. to 없는 tried 이동은 대기로 두었다가 다음 새 화면 "
         "저장 때 그 키로 채운다. of는 확정 화면 ID(kb_screen_list의 id)만. 보호 중인 화면은 "
-        "조건·스크린샷 없이만 저장된다",
+        "조건·스크린샷 없이만 저장된다. 팀 정책 automation.screens.auto_adopt(기본 켬)면 저장한 "
+        "화면은 바로 지도(확정 화면)에 반영되고(adopted) 같은 화면이면 기존 화면에 합쳐진다 — "
+        "사람 승격을 기다리거나 요청하지 않는다",
         daemon_def("ScreensSaveParams"),
         _screen_save,
     ),
@@ -1321,7 +1499,10 @@ TOOL_DEFS: Final[tuple[ToolDef, ...]] = (
     ToolDef(
         "kb_knowledge_search",
         "지식 찾기",
-        "주장·경험칙·치트·미지수의 ID·글자에서 찾는다 (공백·대소문자 무시)",
+        "주장·경험칙·치트·미지수의 ID·글자와 위키 본문(wiki/**/*.md — 앞 작업이 남긴 치트 명령·"
+        "조작 방법·환경 함정)에서 찾는다 (공백·대소문자 무시). 위키는 별도 묶음 wiki"
+        "(path·title·line·snippet, 같은 페이지는 3줄·전체 20곳까지) — 맞은 페이지는 kb_wiki_read로 "
+        "연다. files를 주면 그 지식 파일만 찾고 위키는 찾지 않는다. 작업을 시작할 때 먼저 부른다",
         daemon_def("Kb8KnowledgeSearchParams"),
         _knowledge_search,
     ),
@@ -1364,9 +1545,24 @@ TOOL_DEFS: Final[tuple[ToolDef, ...]] = (
         "질문 답 기다리기",
         "미지수(질문, 예: 테스트 계정 kind credential)가 답함(answered)이 되거나 wait_ms(최대 "
         "600000)까지 기다린다. 작업은 살아 있는 채로 기다린다 — 사람이 보고함에서 계정을 등록하면 "
-        "바로 이어 간다. 답 글·비밀값은 주지 않는다(secret_keys 키 이름만)",
+        "바로 이어 간다. 답 글·비밀값은 주지 않는다(secret_keys 키 이름만). 선택 키(optional_keys) "
+        "중 사람이 비워 둔 키는 missing_keys — 그 키는 쓰지 않는다",
         daemon_def("QuestionWaitParams"),
         _question_wait,
+    ),
+    # UX14: 테스트 계정 직접 만들기
+    ToolDef(
+        "kb_test_account_create",
+        "테스트 계정 만들기",
+        "개발 서버처럼 새 계정을 바로 만들 수 있는 게임에서 테스트 계정 값을 키마다 새로 만들어 이 "
+        "워크스페이스 비밀값에 저장한다(값: 접두어 kb + 날짜 + 무작위, 키별 max_length·charset·"
+        'prefix). 결과에 만든 값을 준다 — 입력은 {"$secret": 키}로 한다. 이미 있는 키는 '
+        "exists(그 계정을 쓴다, 막혔으면 replace: true). 만든 키를 묻는 열린 계정 질문은 닫힌다. "
+        "팀 정책이 끄면 policy_denied — 그때는 계정 질문을 남긴다. 이메일·전화·실명 인증·결제·"
+        "외부 가입이 필요하거나 운영 서버로 보이면 쓰지 않는다. 비밀번호 값은 위키·보고·질문에 "
+        "쓰지 않는다",
+        daemon_def("TestAccountCreateParams"),
+        _test_account_create,
     ),
     # cases (M8 3.2·3.8·3.14)
     ToolDef(

@@ -62,6 +62,7 @@ from typing import Any, Final
 
 from kookabug_core.engine.debug import Breakpoint, ResumeMode
 from kookabug_core.inputs.lease import LEASE_NAME_ENV, STATE_DIR_ENV
+from kookabug_core.known_games import KnownGame
 from kookabug_core.permissions import Decision
 from kookabug_core.plugins.runtime import release_markers
 from kookabug_core.record import read_run, read_run_json
@@ -206,6 +207,11 @@ class StartOptions:
     """Agent 주체 실행의 금지 동작 (M8 3.7·R6 — daemon이 시작 때 `kookabug.json`에서 고정)."""
     attach: AttachSpec | None = None
     """붙여 실행 (UX7 D — daemon이 기억한 게임 창·시작 노드)."""
+    games: tuple[KnownGame, ...] = ()
+    """daemon이 기억하는 게임 (UX13 B1 — 같은 실행 파일을 띄우기 직전에 끝낸다)."""
+    keep_game: bool = False
+    """UX16 E1: 실행이 띄운 게임을 실행 끝에 끄지 않는다 (`RunSpec.keep_game` — 실행 Job에
+    `BREAKAWAY_OK`)."""
 
 
 def _write_overlay(run_dir: Path, overlay: Mapping[str, bytes]) -> dict[str, dict[str, str]]:
@@ -294,7 +300,9 @@ class Supervisor:
             folder = create_run_folder(runs, graph, new_id=_only(opts.run_id))
         started_at = format_t(datetime.now(UTC))
         overlay = None if not opts.overlay else _write_overlay(folder.path, opts.overlay)
-        job = Job.create(run_job_name(folder.run_id))
+        # UX16 E1: keep_game이면 runner가 게임만 실행 Job 밖(게임 Job)으로 띄울 수 있게 빠져나가기를
+        # 허락한다 (CREATE_BREAKAWAY_FROM_JOB를 준 프로세스만 — 워커 등 나머지는 그대로 Job 안)
+        job = Job.create(run_job_name(folder.run_id), breakaway_ok=opts.keep_game)
         try:
             listener = PipeListener(new_pipe_name("control"))
         except BaseException:
@@ -333,6 +341,8 @@ class Supervisor:
             job=opts.job,
             forbidden=opts.forbidden,
             attach=opts.attach,
+            games=tuple(opts.games),
+            keep_game=opts.keep_game,
         )
         handle = RunHandle(self, spec, folder, job, started_at)
         handle._launch(listener, key)

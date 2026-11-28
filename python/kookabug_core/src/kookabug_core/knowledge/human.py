@@ -1,7 +1,8 @@
 """사람 전용 지식·정책 쓰기 (M8 계획 3.2·3.4·3.13, B4): 미지수 답, `kookabug.json` 블록.
 
 daemon은 이 함수들을 사람 전용 메서드(`unknowns.answer`·`project.automation.set`·
-`project.sources.set`, `ui_only` + `AGENT_DENIED`)에서만 부른다. Agent 연결의 경로는 없다.
+`project.sources.set`, `ui_only` + `AGENT_DENIED`)에서만 부른다. Agent 연결의 경로는
+`close_credentials`(UX14 — Agent가 테스트 계정을 직접 만들면 그 키의 계정 질문을 닫는다) 하나뿐이다.
 
 - `answer_unknown`: 미지수 항목에 `answer{text, by: human, at}`·`state: answered`, rev+1(옛 rev는
   `history`). 지금 rev가 `base_rev`와 다르면 `revision_conflict`. 감사 이력에 남는다
@@ -30,6 +31,7 @@ __all__ = [
     "SETUP_BLOCKS",
     "SETUP_SETTINGS",
     "answer_unknown",
+    "close_credentials",
     "set_config_block",
     "set_setup",
 ]
@@ -71,47 +73,103 @@ def answer_unknown(
                 raise KnowledgeError("revision_conflict", "미지수가 그사이 바뀌었다")
             if current.get("kind") == "credential":
                 keys = [str(k) for k in current.get("secret_keys") or []]
-                missing = [k for k in keys if secret_exists is None or not secret_exists(k)]
+                optional = {str(k) for k in current.get("optional_keys") or []}
+                found = [k for k in keys if secret_exists is not None and secret_exists(k)]
+                # 필수 키만 확인한다 (UX13 — 선택 키는 비워 두고 등록. 옛 질문은 전부 필수)
+                missing = [k for k in keys if k not in optional and k not in found]
                 if missing:
                     raise KnowledgeError(
                         "secret_missing", f"등록되지 않은 비밀값 키가 있다: {', '.join(missing)}"
                     )
-                text = f"테스트 계정을 비밀값으로 등록했다 (키: {', '.join(keys)})"
+                skipped = [k for k in keys if k not in found]
+                text = f"테스트 계정을 비밀값으로 등록했다 (키: {', '.join(found)})"
+                if skipped:
+                    text += f" — 선택 키 {', '.join(skipped)}는 등록하지 않았다"
             check_secrets([("text", text)])
-            doc.setdefault("history", []).append(copy.deepcopy(current))
-            new = {
-                **current,
-                "rev": int(current["rev"]) + 1,
-                "state": "answered",
-                "answer": {"text": text, "by": "human", "at": now()},
-            }
-            items[pos] = new
-            doc["revision"] = int(doc.get("revision", 0)) + 1
-            problem = shape_problem(doc, "unknowns")
-            if problem is not None:
-                raise KnowledgeError("format", f"미지수 형식이 틀렸다 ({problem})")
-            tx = filetx.Tx(root)
-            tx.write(UNKNOWNS, store.encode(doc), expect_sha=loaded.sha)
-            log_into(
-                root,
-                tx,
-                [
-                    {
-                        "op": "unknown_answer",
-                        "file": UNKNOWNS,
-                        "id": unknown_id,
-                        "base_rev": int(base_rev),
-                        "new_rev": new["rev"],
-                        "fields": ["answer", "state"],
-                        "result": "applied",
-                    }
-                ],
-                actor,
-            )
-            tx.commit()
-            return {"id": unknown_id, "rev": new["rev"]}
+            entries = [_answer_item(doc, pos, text, "human")]
+            _write_answers(root, doc, loaded.sha, entries, actor)
+            return {"id": unknown_id, "rev": entries[0]["new_rev"]}
     except filetx.TxError as exc:
         raise KnowledgeError(exc.code, exc.message) from exc
+
+
+def close_credentials(
+    root: Path,
+    created: list[str],
+    *,
+    actor: Actor,
+    check_secrets: SecretCheck,
+    secret_exists: Callable[[str], bool],
+) -> list[str]:
+    """Agent가 테스트 계정을 새로 만들었다 (UX14 B2): 만든 키(`created`)를 묻는 열린 credential
+    미지수 중 필수 키가 모두 등록된 것을 답함으로 닫는다(`by: agent`, 키 이름만 담은 고정 글).
+    사람만 답하는 규칙의 **유일한 예외**다 — credential 종류만, 값은 남기지 않는다. 닫은
+    미지수 ID."""
+    if not created:
+        return []
+    check_secrets([*actor.texts()])
+    try:
+        with filetx.locked(root):
+            if not (root / UNKNOWNS).is_file():
+                return []
+            loaded = store.load(root, UNKNOWNS, "unknowns")
+            doc = copy.deepcopy(loaded.doc)
+            items = cast(list[dict[str, Any]], doc.get("unknowns") or [])
+            entries: list[dict[str, Any]] = []
+            for pos, item in enumerate(items):
+                if item.get("kind") != "credential" or item.get("state") != "open":
+                    continue
+                keys = [str(k) for k in item.get("secret_keys") or []]
+                if not set(keys) & set(created):
+                    continue
+                optional = {str(k) for k in item.get("optional_keys") or []}
+                found = [k for k in keys if secret_exists(k)]
+                if any(k not in optional and k not in found for k in keys):
+                    continue  # 필수 키가 아직 없다 — 그대로 둔다
+                text = f"Agent가 테스트 계정을 새로 만들었다 (키: {', '.join(found)})"
+                check_secrets([("text", text)])
+                entries.append(_answer_item(doc, pos, text, "agent"))
+            if entries:
+                _write_answers(root, doc, loaded.sha, entries, actor)
+            return [str(e["id"]) for e in entries]
+    except filetx.TxError as exc:
+        raise KnowledgeError(exc.code, exc.message) from exc
+
+
+def _answer_item(doc: dict[str, Any], pos: int, text: str, by: str) -> dict[str, Any]:
+    """`doc`의 미지수 하나를 답함으로 (옛 rev는 history). 감사 이력 항목을 돌려준다."""
+    items = cast(list[dict[str, Any]], doc["unknowns"])
+    current = items[pos]
+    doc.setdefault("history", []).append(copy.deepcopy(current))
+    new = {
+        **current,
+        "rev": int(current["rev"]) + 1,
+        "state": "answered",
+        "answer": {"text": text, "by": by, "at": now()},
+    }
+    items[pos] = new
+    return {
+        "op": "unknown_answer",
+        "file": UNKNOWNS,
+        "id": current["id"],
+        "base_rev": int(current["rev"]),
+        "new_rev": new["rev"],
+        "fields": ["answer", "state"],
+        "result": "applied",
+    }
+
+
+def _write_answers(
+    root: Path, doc: dict[str, Any], sha: str | None, entries: list[dict[str, Any]], actor: Actor
+) -> None:
+    doc["revision"] = int(doc.get("revision", 0)) + 1
+    problem = shape_problem(doc, "unknowns")
+    if problem is not None:
+        raise KnowledgeError("format", f"미지수 형식이 틀렸다 ({problem})")
+    tx = filetx.Tx(root)
+    tx.write(UNKNOWNS, store.encode(doc), expect_sha=sha)
+    log_into(root, tx, entries, actor)
+    tx.commit()
 
 
 def set_config_block(root: Path, key: str, value: Any, *, base_sha256: str) -> str:

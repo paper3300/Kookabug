@@ -112,6 +112,10 @@ export interface Unknown {
   kind?: "question" | "credential";
   /** credential: Agent가 쓸 비밀값 키 이름 제안 (값 아님) */
   secret_keys?: string[];
+  /** UX13 credential: secret_keys 중 선택 키 (없으면 전부 필수) */
+  optional_keys?: string[];
+  /** UX14 credential: 저장돼 있어도 새 값을 받아야 하는 키 */
+  renew_keys?: string[];
 }
 
 /** 테스트 계정 질문인가 (UX5): 글 칸이 아니라 계정 등록 단추를 보인다 */

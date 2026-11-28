@@ -45,7 +45,7 @@ def node_functions() -> dict[str, NodeFunction]:
 
 def test_core_node_types_exact(schema: dict[str, Any]) -> None:
     types = [n["type"] for n in schema["nodes"]]
-    assert len(types) == 43
+    assert len(types) == 44
     assert set(types) == CORE_NODE_TYPES
     assert schema["plugin"]["id"] == "core"
 
@@ -57,7 +57,7 @@ def test_engine_nodes_exact(nodes: dict[str, dict[str, Any]]) -> None:
 
 def test_sdk_nodes_exact(nodes: dict[str, dict[str, Any]]) -> None:
     assert {t for t, n in nodes.items() if "engine" not in n} == SDK_NODE_TYPES
-    assert len(SDK_NODE_TYPES) == 34
+    assert len(SDK_NODE_TYPES) == 35
 
 
 def test_schema_matches_node_schema_metaschema(schema: dict[str, Any]) -> None:
@@ -214,6 +214,8 @@ def test_app_window_input_effects_exits_retry(
 def test_app_window_node_pins(nodes: dict[str, dict[str, Any]]) -> None:
     launch = nodes["core.app.launch"]
     assert launch["inputs"] == {
+        # UX13 B2: 기억한 같은 게임을 끄지 않고 하나 더 (기본 끔 — 같은 게임은 하나만)
+        "allow_multiple": {"default": False, "type": "bool"},
         "args": {"default": None, "nullable": True, "type": "list[string]"},
         "cwd": {"default": None, "nullable": True, "type": "string"},
         # UX10 B: 비우면 워크스페이스 게임 설정(game.executable)
@@ -266,6 +268,8 @@ def test_input_node_pins(nodes: dict[str, dict[str, Any]]) -> None:
     # 비밀값을 받는 글자 입력 (스키마 6장: secret은 secret을 포함한 핀에만)
     assert nodes["core.input.type_text"]["inputs"] == {
         "clear": {"default": False, "type": "bool"},
+        # UX16 B: 글자마다 가상 키 (게임 콘솔)
+        "method": {"default": "unicode", "enum": ["unicode", "keys"], "type": "string"},
         "target": {"default": None, "nullable": True, "type": "target"},
         "text": {"type": "string|secret"},
     }
@@ -401,3 +405,19 @@ def test_observe_node_pins(nodes: dict[str, dict[str, Any]]) -> None:
     # 기다리는 노드만 timeout_ms를 선언한다 (G13): 글자 읽기·스크린샷은 기다리지 않는다
     waits = {t for t in M1_OBSERVE_NODE_TYPES if "timeout_ms" in nodes[t]["inputs"]}
     assert waits == M1_OBSERVE_NODE_TYPES - {"core.ocr.read", "core.screen.capture"}
+
+
+def test_net_reachable_pins(nodes: dict[str, dict[str, Any]]) -> None:
+    # UX16 F2: TCP 연결만 (게임에 영향 없음 — effects 없음, 재시도 없음)
+    n = nodes["core.net.reachable"]
+    assert n["inputs"] == {
+        "host": {"type": "string"},
+        "port": {"maximum": 65535, "minimum": 1, "type": "int"},
+        "timeout_ms": {"default": 3000, "maximum": 60000, "minimum": 1, "type": "int"},
+    }
+    assert n["outputs"] == {"elapsed_ms": {"type": "int"}, "reason": {"type": "string"}}
+    assert [(e["name"], e["kind"], e["outputs"]) for e in n["exits"]] == [
+        ("ok", "ok", ["elapsed_ms"]),
+        ("fail", "fail", ["elapsed_ms", "reason"]),
+    ]
+    assert "effects" not in n and "retry" not in n and not n.get("pure")

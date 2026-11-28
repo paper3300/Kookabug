@@ -793,11 +793,20 @@ class ScenarioSink:
             self._scenario.apply(self._game(target), "release", key)
 
     def type_text(
-        self, text: str | Secret, *, target: object | None = None, step: str | None = None
+        self,
+        text: str | Secret,
+        *,
+        target: object | None = None,
+        step: str | None = None,
+        method: str = "unicode",
     ) -> None:
         game = self._game(target)
         if self._then is not None:
-            self._then.type_text(text, target=target, step=step)
+            if method == "unicode":
+                self._then.type_text(text, target=target, step=step)
+            else:
+                typer: Callable[..., None] = self._then.type_text
+                typer(text, target=target, step=step, method=method)
         raw = text.reveal() if isinstance(text, Secret) else text
         self._scenario.apply(game, "text", raw)
 

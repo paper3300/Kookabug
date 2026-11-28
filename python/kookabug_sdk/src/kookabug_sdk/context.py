@@ -139,7 +139,11 @@ class InputApi(Protocol):
         """키 하나나 조합(`ctrl+a`). `hold_ms`만큼 누르고 있다가 뗀다(기다리다 취소되면 뗀다)."""
         ...
 
-    def type_text(self, text: str | Secret) -> None: ...
+    def type_text(self, text: str | Secret, *, method: str = "unicode") -> None:
+        """글자 입력. `method`(UX16): `unicode`(기본, 글자 그대로) 또는 `keys`(글자마다 지금 자판의
+        가상 키 누르기·떼기, 필요하면 shift — 게임 콘솔처럼 글자 입력을 안 받는 칸. 자판에 없는
+        글자는 `key_unknown`, 한국어 입력기가 켜진 창에서는 한글로 바뀔 수 있다)."""
+        ...
 
 
 class VisionApi(Protocol):
@@ -197,7 +201,19 @@ class WindowsApi(Protocol):
 
 
 class ProcessApi(Protocol):
-    def launch(self, path: str, args: Sequence[str] = (), cwd: str | None = None) -> ProcessRef: ...
+    def launch(
+        self,
+        path: str,
+        args: Sequence[str] = (),
+        cwd: str | None = None,
+        *,
+        allow_multiple: bool = False,
+    ) -> ProcessRef:
+        """띄운다. Kookabug이 기억하는 같은 실행 파일의 게임(앱·Agent가 띄운 것)이 살아 있으면 먼저
+        끝낸다 — 같은 게임은 하나만(UX13). 다른 실행·작업이 쓰는 게임이면 `game_in_use`.
+        `allow_multiple`이면 끝내지 않고 하나 더 띄운다."""
+        ...
+
     def close(self, process: ProcessRef, force_after_ms: int) -> bool:
         """창에 닫기를 보내고 기다리다 `force_after_ms`가 지나면 강제로 끝낸다. 정상 종료면 True."""
         ...

@@ -13,17 +13,15 @@ B1의 경계(정책 경로 차단·`human` 근거·치트 채택·`expected` 주
 from __future__ import annotations
 
 import asyncio
-import os
-import sys
-import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Final, cast
 
 from kookabug_core import filetx, playbooks
-from kookabug_core.knowledge import human, ops, sources, store
+from kookabug_core.knowledge import human, ops, sources, store, wiki_index
 from kookabug_core.knowledge.formats import KnowledgeError, file_kind, file_rel
-from kookabug_core.workspace import Workspace, WorkspaceError, secret_env_name, workspace_id
+from kookabug_core.workspace import Workspace, WorkspaceError
 from kookabug_daemon.methods import Call, MethodSpec
+from kookabug_daemon.methods.accounts import secret_exists
 from kookabug_daemon.methods.adopt import actor_of, checker_of
 from kookabug_daemon.protocol import RequestFailed, request_failed_codes
 
@@ -36,6 +34,8 @@ _MAP: Final[Mapping[str, str]] = {
     "tx_invalid": "io_error",
 }
 SEARCH_LIMIT: Final = 50
+WAITING: Final = "waiting"
+"""활동 기록 결과: 사람 답을 기다리기 시작함 (UX13 A4 — `kb_question_wait`)."""
 
 
 def knowledge_failed(exc: KnowledgeError | filetx.TxError) -> RequestFailed:
@@ -80,9 +80,8 @@ def _changed(call: Call, files: Iterable[str]) -> None:
 # ---------------------------------------------------------------- 조회
 
 
-def _fold(text: str) -> str:
-    folded = unicodedata.normalize("NFKC", text)
-    return "".join(folded.split()).casefold()
+_fold = wiki_index.fold
+"""맞추기 규칙 (NFKC·공백 제거·대소문자 무시) — 위키 본문 찾기(UX16 C1)와 같은 함수."""
 
 
 _TEXT_KEYS: Final = (
@@ -150,7 +149,27 @@ def _search_sync(call: Call) -> dict[str, Any]:
                     "text": text[:400],
                 }
             )
-    return {"matches": matches, "truncated": truncated}
+    out: dict[str, Any] = {"matches": matches, "truncated": truncated}
+    if not p.get("files"):
+        # UX16 C1: 위키 본문도 (지식 파일을 골라 찾을 때는 그 파일만)
+        hits, more = wiki_index.search(root, str(p["query"]), safe=_safe_text(call))
+        out["wiki"] = [h.to_dict() for h in hits]
+        out["wiki_truncated"] = more
+    return out
+
+
+def _safe_text(call: Call) -> Callable[[str], bool]:
+    """위키 줄을 돌려줘도 되는가 — `wiki.read`와 같은 글자 검사(Kookabug 자체 자격 증명)."""
+    check = checker_of(call)
+
+    def safe(text: str) -> bool:
+        try:
+            check([("text", text)])
+        except KnowledgeError:
+            return False
+        return True
+
+    return safe
 
 
 async def _search(call: Call) -> dict[str, Any]:
@@ -283,6 +302,15 @@ async def _question_wait(call: Call) -> dict[str, Any]:
     job = call.principal.job
     if job is not None and item.get("state") == "open" and wait_ms > 0:
         call.daemon.jobs.set_waiting(job, kind)
+        # 대기 시작을 활동 기록에 (UX13 A4 — 답이 올 때까지 이 호출의 줄이 안 생겨 바깥에서 "사람
+        # 답 대기 중"을 볼 수 없었다). 작업 패널의 대기 표시와 같은 근거다
+        await asyncio.to_thread(
+            call.daemon.jobs.record_activity,
+            job,
+            "kb_question_wait",
+            WAITING,
+            f"{unknown_id} ({kind})",
+        )
     try:
         while item.get("state") == "open" and loop.time() - start < wait_ms / 1000:
             await asyncio.sleep(min(QUESTION_POLL_S, max(0.05, wait_ms / 1000)))
@@ -293,8 +321,9 @@ async def _question_wait(call: Call) -> dict[str, Any]:
         if job is not None:
             call.daemon.jobs.set_waiting(job, None)
     keys = [str(k) for k in item.get("secret_keys") or [] if isinstance(k, str)]
+    optional = [k for k in keys if k in (item.get("optional_keys") or [])]
     state = str(item.get("state", "open"))
-    return {
+    out: dict[str, Any] = {
         "id": unknown_id,
         "state": state if state in ("open", "answered", "dropped") else "open",
         "kind": kind,
@@ -302,29 +331,16 @@ async def _question_wait(call: Call) -> dict[str, Any]:
         "answered": state == "answered",
         "waited_ms": int((loop.time() - start) * 1000),
     }
+    if optional:
+        out["optional_keys"] = optional
+        if state == "answered":
+            # 사람이 비워 두고 등록한 선택 키 — Agent는 그 키를 쓰지 않는다 (UX13 A2)
+            exists = secret_exists(call.daemon)
+            out["missing_keys"] = [k for k in optional if not await asyncio.to_thread(exists, k)]
+    return out
 
 
 # ---------------------------------------------------------------- 사람 전용
-
-
-def _secret_exists(root: Any) -> Callable[[str], bool]:
-    """credential 미지수 답(UX5): 키가 이 워크스페이스 비밀값으로 있나 (환경 변수 → 자격 증명
-    관리자). 값은 읽어 비교하지 않고 있는지만 본다."""
-
-    def exists(key: str) -> bool:
-        if os.environ.get(secret_env_name(key)):
-            return True
-        if sys.platform != "win32":
-            return False
-        from kookabug_core.win.credentials import CredentialError, CredentialStore
-
-        try:
-            wid = workspace_id(Workspace.open(root))
-            return wid is not None and key in CredentialStore().keys(wid)
-        except CredentialError, WorkspaceError:
-            return False
-
-    return exists
 
 
 def _answer_sync(call: Call) -> dict[str, Any]:
@@ -336,7 +352,7 @@ def _answer_sync(call: Call) -> dict[str, Any]:
         str(p["text"]),
         actor=actor_of(call),
         check_secrets=checker_of(call),
-        secret_exists=_secret_exists(call.daemon.root),
+        secret_exists=secret_exists(call.daemon),
     )
     _changed(call, [human.UNKNOWNS])
     return result

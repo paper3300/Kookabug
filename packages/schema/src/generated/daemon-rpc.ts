@@ -95,6 +95,7 @@ export type ToolName =
   | "kb_source_list"
   | "kb_source_read"
   | "kb_target_create"
+  | "kb_test_account_create"
   | "kb_toolset_enable"
   | "kb_triage_signals"
   | "kb_wiki_read"
@@ -132,6 +133,13 @@ export type RunId = string;
  */
 export type Verdict = "error" | "fail" | "pass" | "skipped";
 /**
+ * UX16: 글자를 보내는 방법. unicode(기본) = 글자 그대로(KEYEVENTF_UNICODE), keys = 글자마다 지금 자판의 가상 키 누르기·떼기(필요하면 shift) — 게임 콘솔처럼 글자 입력이 안 들어가는 칸용. 지금 자판에 없는 글자는 거부, 한국어 입력기가 켜진 창에서는 한글로 바뀔 수 있다
+ *
+ * This interface was referenced by `DaemonRpcMessageDefs`'s JSON-Schema
+ * via the `definition` "TypeMethod".
+ */
+export type TypeMethod = "keys" | "unicode";
+/**
  * 비밀값 키 (그래프 $secret 키와 같은 규칙)
  *
  * This interface was referenced by `DaemonRpcMessageDefs`'s JSON-Schema
@@ -163,7 +171,7 @@ export type DaemonErrorCode = -32700 | -32600 | -32601 | -32602 | -32603 | -3210
  */
 export type DaemonErrorObject = DaemonStandardError | DaemonRequestFailedError;
 /**
- * -32100 request_failed의 종류 (M2 계획 2.4 오류 표). 캡처·창 오류는 M1 플랫폼 코드 그대로. M3: read_only(스냅샷 그래프 저장), not_paused(멈추지 않은 실행에 Step), run_not_debuggable(이 daemon이 띄운 UI 실행이 아님). M4 녹화: recording_active(이 daemon이 녹화 중이라 실행 거부 — starting 포함), input_lease_busy(입력 임대권을 다른 주체가 쥠), not_owner(녹화 세션을 연 연결이 아님), recorder_state_invalid(지금 녹화 상태에 맞지 않는 조작·없는 커밋 토큰), hook_failed(훅 프로세스를 띄우지 못함), hook_lost·input_overflow(훅이 끊김·중요 입력 유실로 녹화가 멈춤), no_frame(고를 프레임이 없음), 커밋 거부 classification_pending(비밀 판정 중)·text_review_required(확인 필요 입력)·secret_unresolved(키 없는 비밀값)·target_missing(대상 없는 클릭)·secret_region_overlap(비밀번호 칸과 겹치는 영역). M5: toolset_disabled(agent 연결이 켜지 않은 툴셋의 메서드 — 판정 전), force_not_allowed(agent 연결의 graph.save force), patch_invalid(graph.patch 연산이 틀림), agent_use_safe_api(agent 연결의 기록 원문 경로 — run.index·children·step·file·compare·subscribe, runs/ 이미지의 target.load_image·preview), secret_step(비밀값 스텝·agent_withhold 증거), unclassified_run(비밀값 분류 없는 옛 기록의 파일), not_evidence(그 실행의 증거 파일이 아님), video_not_served(영상 조각), recorder_frame(녹화 세션 프레임), sensitive_region(sensitive target이 보이는 화면의 OCR), frame_not_owned(agent 연결이 다른 연결이 만든 정지 화면을 씀). M5 B3: approval_required(사람 확인 필요 — data.reason no_approver면 확인할 사람 연결 없음), approval_denied(사람이 거부), approval_timeout(120초 안에 답 없음), always_not_allowed(control 도구에 항상 허용), settings_invalid(형식이 틀린 설정 파일 — 고치지 않음). M5 SECFIX: recorder_store_unclean(녹화 임시 파일을 정리하지 못함 — 메모리 스텝은 바뀌었고 daemon이 다시 정리한다). M6: plugin_failed(플러그인 작업 오류 — data.plugin_error의 code·stage·message, plugin_busy 포함), op_not_found(승인·취소할 플러그인 작업·미리보기가 없음 — 5분 지남·끝남). M7: frame_protected(보호 판정을 통과하지 못한 정지 화면 — data.reason 사유·message 안내, 민감 target 사유는 sensitive_region 그대로), protect_record_failed(UX11부터 쓰지 않음 — 옛 비밀값 보호 기록). M7 탐색: agent_only(에이전트 연결 전용 메서드), explore_active(이 연결에 탐색 세션이 이미 있음), explore_not_active(탐색 세션 없음), explore_budget_exhausted(스텝 예산 다 씀 — 판정 전), screen_exists(확정 화면과 같은 키), detect_not_matching(판정 조건이 그 정지 화면에서 맞지 않음), secret_in_text(글자 필드에 작업 토큰 원문 — data.field, UX11부터 게임 비밀값은 보지 않음), secret_unchecked(UX11부터 쓰지 않음), screens_busy(화면 지도 잠금) M8 B4: job_token_invalid(작업 토큰이 틀림·만료·폐기 — 연결 거부), job_only(작업 토큰 연결 전용 메서드), forbidden_visible(금지 문구·target·화면이 보여 입력하지 않음 — data.kind·value), forbidden_unverifiable(화면·OCR·target 확인 실패로 입력하지 않음), stalled_repeat(같은 작업에서 같은 실패 3번 — 그 테스트를 다시 돌리지 않음), case_resolution_reserved(사건 resolved·closed는 Kookabug·사람만), case_closed(닫힌 사건), verification_active(자동 채택 검증 실행 중이라 게임 입력을 받지 않음), 지식 연산 거부(duplicate_id·basis_required·basis_unknown·basis_hash_mismatch·basis_derived·human_basis_reserved·adoption_reserved·answer_reserved·too_large·path_alias) UX2: source_unavailable(원본을 읽을 수 없음 — data.reason missing·unreadable·unchecked_url·duplicate_id), unsupported_format(텍스트·docx·xlsx·pptx가 아님·너무 큼·깨짐 — data.reason), setting_not_allowed(허용 목록 밖 설정 키 제안) UX7: basis_probe(붙여 실행 agent_attach 기록은 사건·지식 근거로 쓰지 않는다)
+ * -32100 request_failed의 종류 (M2 계획 2.4 오류 표). 캡처·창 오류는 M1 플랫폼 코드 그대로. M3: read_only(스냅샷 그래프 저장), not_paused(멈추지 않은 실행에 Step), run_not_debuggable(이 daemon이 띄운 UI 실행이 아님). M4 녹화: recording_active(이 daemon이 녹화 중이라 실행 거부 — starting 포함), input_lease_busy(입력 임대권을 다른 주체가 쥠), not_owner(녹화 세션을 연 연결이 아님), recorder_state_invalid(지금 녹화 상태에 맞지 않는 조작·없는 커밋 토큰), hook_failed(훅 프로세스를 띄우지 못함), hook_lost·input_overflow(훅이 끊김·중요 입력 유실로 녹화가 멈춤), no_frame(고를 프레임이 없음), 커밋 거부 classification_pending(비밀 판정 중)·text_review_required(확인 필요 입력)·secret_unresolved(키 없는 비밀값)·target_missing(대상 없는 클릭)·secret_region_overlap(비밀번호 칸과 겹치는 영역). M5: toolset_disabled(agent 연결이 켜지 않은 툴셋의 메서드 — 판정 전), force_not_allowed(agent 연결의 graph.save force), patch_invalid(graph.patch 연산이 틀림), agent_use_safe_api(agent 연결의 기록 원문 경로 — run.index·children·step·file·compare·subscribe, runs/ 이미지의 target.load_image·preview), secret_step(비밀값 스텝·agent_withhold 증거), unclassified_run(비밀값 분류 없는 옛 기록의 파일), not_evidence(그 실행의 증거 파일이 아님), video_not_served(영상 조각), recorder_frame(녹화 세션 프레임), sensitive_region(sensitive target이 보이는 화면의 OCR), frame_not_owned(agent 연결이 다른 연결이 만든 정지 화면을 씀). M5 B3: approval_required(사람 확인 필요 — data.reason no_approver면 확인할 사람 연결 없음), approval_denied(사람이 거부), approval_timeout(120초 안에 답 없음), always_not_allowed(control 도구에 항상 허용), settings_invalid(형식이 틀린 설정 파일 — 고치지 않음). M5 SECFIX: recorder_store_unclean(녹화 임시 파일을 정리하지 못함 — 메모리 스텝은 바뀌었고 daemon이 다시 정리한다). M6: plugin_failed(플러그인 작업 오류 — data.plugin_error의 code·stage·message, plugin_busy 포함), op_not_found(승인·취소할 플러그인 작업·미리보기가 없음 — 5분 지남·끝남). M7: frame_protected(보호 판정을 통과하지 못한 정지 화면 — data.reason 사유·message 안내, 민감 target 사유는 sensitive_region 그대로), protect_record_failed(UX11부터 쓰지 않음 — 옛 비밀값 보호 기록). M7 탐색: agent_only(에이전트 연결 전용 메서드), explore_active(이 연결에 탐색 세션이 이미 있음), explore_not_active(탐색 세션 없음), explore_budget_exhausted(스텝 예산 다 씀 — 판정 전), screen_exists(확정 화면과 같은 키), detect_not_matching(판정 조건이 그 정지 화면에서 맞지 않음), secret_in_text(글자 필드에 작업 토큰 원문 — data.field, UX11부터 게임 비밀값은 보지 않음), secret_unchecked(UX11부터 쓰지 않음), screens_busy(화면 지도 잠금) M8 B4: job_token_invalid(작업 토큰이 틀림·만료·폐기 — 연결 거부), job_only(작업 토큰 연결 전용 메서드), forbidden_visible(금지 문구·target·화면이 보여 입력하지 않음 — data.kind·value), forbidden_unverifiable(화면·OCR·target 확인 실패로 입력하지 않음), stalled_repeat(같은 작업에서 같은 실패 3번 — 그 테스트를 다시 돌리지 않음), case_resolution_reserved(사건 resolved·closed는 Kookabug·사람만), case_closed(닫힌 사건), verification_active(자동 채택 검증 실행 중이라 게임 입력을 받지 않음), 지식 연산 거부(duplicate_id·basis_required·basis_unknown·basis_hash_mismatch·basis_derived·human_basis_reserved·adoption_reserved·answer_reserved·too_large·path_alias) UX2: source_unavailable(원본을 읽을 수 없음 — data.reason missing·unreadable·unchecked_url·duplicate_id), unsupported_format(텍스트·docx·xlsx·pptx가 아님·너무 큼·깨짐 — data.reason), setting_not_allowed(허용 목록 밖 설정 키 제안) UX7: basis_probe(붙여 실행 agent_attach 기록은 사건·지식 근거로 쓰지 않는다) UX13: game_in_use(띄우려는 같은 게임을 다른 작업·탐색이 쓰는 중 — 아무것도 끄지 않음) UX14: policy_denied(팀 정책이 꺼 둔 Agent 동작 — 테스트 계정 만들기)
  *
  * This interface was referenced by `DaemonRpcMessageDefs`'s JSON-Schema
  * via the `definition` "RequestFailedCode".
@@ -288,7 +296,9 @@ export type RequestFailedCode =
   | "setting_not_allowed"
   | "question_limit"
   | "secret_missing"
-  | "basis_probe";
+  | "basis_probe"
+  | "game_in_use"
+  | "policy_denied";
 /**
  * 플러그인 작업 ID (= 설치 거래 ID, 작업 로그 이름)
  *
@@ -837,9 +847,13 @@ export interface AppLaunchParams {
  * via the `definition` "AppLaunchResult".
  */
 export interface AppLaunchResult {
+  /**
+   * UX16 F1: 시작 전에 이미 떠 있던 게임 설정의 실행 파일과 같은 프로세스 중 Kookabug이 기억하지 않는 것 (다른 작업·사람이 띄움 — 끄지 않는다, 알리기만). 없으면 없다
+   */
+  foreign_game_pids?: number[];
   pid: number;
   /**
-   * UX8: 같은 주체가 전에 kb_app_launch로 띄워 아직 살아 있던 게임을 먼저 끝냈다 (그 PID)
+   * UX8: 같은 주체가 전에 kb_app_launch로 띄워 아직 살아 있던 게임을 먼저 끝냈다 (그 PID). UX13: 다른 주체가 띄운 같은 실행 파일의 게임을 끝낸 것도 (다른 작업·탐색이 쓰는 게임이면 끄지 않고 game_in_use)
    */
   replaced_pid?: number;
   /**
@@ -1017,6 +1031,10 @@ export interface ControlResult {
   error?: ControlError;
   run_id: RunId;
   verdict: Verdict;
+  /**
+   * UX16 2라운드 B: method keys 글자 입력 직전 대상 창 입력기가 한글 모드로 읽혔다 (보내기는 했다 — 화면 확인)
+   */
+  warning?: string;
 }
 export interface ControlError {
   code: string;
@@ -1029,6 +1047,7 @@ export interface ControlError {
  * via the `definition` "ControlTypeParams".
  */
 export interface ControlTypeParams {
+  method?: TypeMethod;
   /**
    * [x, y] 클라이언트 영역 물리 픽셀
    *
@@ -1347,6 +1366,7 @@ export interface ExploreStepParams {
   button?: "left" | "middle" | "right";
   count?: number;
   keys?: string;
+  method?: TypeMethod;
   /**
    * [x, y] 클라이언트 영역 물리 픽셀
    *
@@ -1376,6 +1396,21 @@ export interface ExploreStepParams {
  */
 export interface ExploreStepResult {
   changed: boolean;
+  /**
+   * UX16 D1: 이 걸음을 기록한 탐색 세션. implicit = 세션 없이 걸어 자동으로 연 세션, opened = 이 걸음에서 열었다. 세션이 없으면 없다
+   */
+  explore_session?: {
+    id: string;
+    implicit: boolean;
+    opened: boolean;
+    /**
+     * UX16 검수 1 Mid: 이 걸음이 새 자동 세션을 열면서 닫은 지난 자동 세션 — budget = 스텝 예산을 다 씀, idle = 한동안 걸음 없음
+     */
+    replaced?: {
+      id: string;
+      reason: "budget" | "idle";
+    };
+  };
   frame: Frame;
   identify: ScreensIdentifyResult;
   input: ControlResult | null;
@@ -1386,6 +1421,10 @@ export interface ExploreStepResult {
     to: null | string;
   } | null;
   new_screen: boolean;
+  /**
+   * UX16 D2: 판별에 맞는 화면이 없다 (처음 보는 화면 — kb_screen_save로 지도에 남긴다). 맞는 화면이 있으면 없다
+   */
+  unknown_screen?: true;
   waited_ms: number;
   window: string;
   /**
@@ -2955,7 +2994,7 @@ export interface Kb8JobNoteResult {
 export interface Kb8JobsActivityEntry {
   at: string;
   /**
-   * ok 또는 오류 코드
+   * ok 또는 오류 코드. UX13: waiting = kb_question_wait가 사람 답을 기다리기 시작함 (끝나면 그 호출의 줄이 따로 남는다)
    */
   result: string;
   seq: number;
@@ -3092,7 +3131,7 @@ export interface Kb8KnowledgeGetResult {
   }[];
 }
 /**
- * knowledge.search (kb_knowledge_search): 지식 항목(주장·경험칙·치트·미지수)의 ID·글자에서 찾는다 (대소문자·공백 무시 포함)
+ * knowledge.search (kb_knowledge_search): 지식 항목(주장·경험칙·치트·미지수)의 ID·글자와 위키 본문(UX16, files가 없을 때)에서 찾는다 (대소문자·공백 무시 포함)
  *
  * This interface was referenced by `DaemonRpcMessageDefs`'s JSON-Schema
  * via the `definition` "Kb8KnowledgeSearchParams".
@@ -3119,6 +3158,19 @@ export interface Kb8KnowledgeSearchResult {
     text: string;
   }[];
   truncated: boolean;
+  /**
+   * UX16 C1: 위키 본문(wiki/** /*.md, index·log 제외)에서 맞은 줄 — 같은 페이지는 3줄, 전체 20곳까지. files를 주면 찾지 않는다(없음)
+   */
+  wiki?: {
+    /**
+     * 1부터 세는 줄 번호
+     */
+    line: number;
+    path: string;
+    snippet: string;
+    title: string;
+  }[];
+  wiki_truncated?: boolean;
 }
 /**
  * local.settings.set (사람 전용, B7 마법사 2단계·UX3 6단계): .kookabug/local.json settings의 게임 실행 키와 읽기 허용 폴더(agent.read_roots)만 바꾼다 (이 PC). null이면 키를 지운다. 허용하지 않는 읽기 허용 폴더는 policy_path(reason·index)
@@ -3361,6 +3413,18 @@ export interface Kb8ProjectQaInfoResult {
     [k: string]: unknown | undefined;
   }[];
   warnings: string[];
+  /**
+   * UX16 C2: 위키 페이지 목록 (index·log·reports 제외, 최근 수정순 30개까지). total은 전체 수, reports는 보고 페이지 수
+   */
+  wiki?: {
+    pages: {
+      modified: Timestamp;
+      path: string;
+      title: string;
+    }[];
+    reports: number;
+    total: number;
+  };
 }
 /**
  * project.setup.set (사람 전용, B7 마법사 2·8단계): kookabug.json의 record·retention 블록과 게임 설정 키(game.title·game.client_size)를 한 번에 바꾼다. 지금 sha가 다르면 revision_conflict
@@ -4473,6 +4537,12 @@ export interface Methods {
     result: TargetSaveResult;
     tool: "kb_target_create";
   };
+  "test_account.create": {
+    params: TestAccountCreateParams;
+    renderer: false;
+    result: TestAccountCreateResult;
+    tool: "kb_test_account_create";
+  };
   "unknowns.answer": {
     params: Kb8UnknownsAnswerParams;
     renderer: true;
@@ -5055,7 +5125,15 @@ export interface QuestionWaitResult {
   id: string;
   kind: "credential" | "question";
   /**
-   * credential: 등록된 키 이름 (값 아님)
+   * UX13 credential: 답한 뒤에도 등록되지 않은 선택 키 — 그 키는 쓰지 않는다 (없으면 빈 목록과 같다)
+   */
+  missing_keys?: SecretKey[];
+  /**
+   * UX13 credential: 물은 키 중 선택 키 (사람이 비워 둘 수 있다)
+   */
+  optional_keys?: SecretKey[];
+  /**
+   * credential: 물은 키 이름 (값 아님). 선택 키 중 등록되지 않은 것은 missing_keys
    */
   secret_keys: SecretKey[];
   state: "answered" | "dropped" | "open";
@@ -5753,6 +5831,10 @@ export interface RunControlResult {
  * via the `definition` "RunStartResult".
  */
 export interface RunStartResult {
+  /**
+   * UX16 F1: 시작 전에 이미 떠 있던 게임 설정의 실행 파일과 같은 프로세스 중 Kookabug이 기억하지 않는 것 (다른 작업·사람이 띄움 — 끄지 않는다, 알리기만). 없으면 없다
+   */
+  foreign_game_pids?: number[];
   graph: WorkspacePath;
   run_dir: string;
   run_id: RunId;
@@ -5814,6 +5896,10 @@ export interface RunStartParams {
    */
   from_node?: string;
   idempotency_key?: string;
+  /**
+   * UX16 E1: 실행이 끝나도(pass·fail·error) 이 실행이 띄운 게임을 끄지 않고 부른 주체의 게임(@game)으로 넘긴다. 그래프의 게임 종료 노드는 그대로 끈다. 붙여 실행에는 해당 없음
+   */
+  keep_game?: boolean;
   path: WorkspacePath;
   profile?: string | null;
   /**
@@ -5830,7 +5916,11 @@ export interface RunStartParams {
 export interface RunStatusParams {
   run_id: RunId;
   /**
-   * UX7: 끝나기를 이만큼 기다린다 (daemon 안에서 — 호출 한 번, UX8: 최대 60000)
+   * UX16: attention(기본)이면 기다리는 동안 주의 사건(처리되지 않은 fail·오류·재시도 끝 실패·창 바뀜·취소·제어 끊김·낯선 같은 게임 프로세스 — 다음 노드를 이은 fail 갈래·재시도 뒤 성공은 아님)이 생겨도 바로 돌려준다. end면 끝날 때까지만
+   */
+  until?: "attention" | "end";
+  /**
+   * UX7: 끝나기를 이만큼 기다린다 (daemon 안에서 — 호출 한 번, UX16: 최대 600000)
    */
   wait_ms?: number;
 }
@@ -5857,6 +5947,18 @@ export interface RunStatusResult {
   graph: WorkspacePath;
   last_seq: number;
   outcome: RunOutcome | null;
+  /**
+   * UX16: 진행 요약 (Agent 연결만) — 지금 노드 제목, 경과, 마지막 주의 사건 몇 줄
+   */
+  progress?: {
+    attention: string[];
+    elapsed_ms: number | null;
+    /**
+     * 이번 기다림 동안 새로 생긴 주의 사건 수
+     */
+    new_attention: number;
+    node: null | string;
+  };
   run_dir: string;
   run_id: RunId;
   started_at: Timestamp | null;
@@ -6147,8 +6249,16 @@ export interface ScreensMapResult {
  * via the `definition` "ScreenMapEdge".
  */
 export interface ScreenMapEdge {
+  /**
+   * UX15 E: 같은 출발·같은 입력이 다른 도착으로도 간다. noted = 그 이동들에 모두 note(조건)가 있다
+   */
+  branch?: "noted" | "unexplained";
   from: string;
   label: string;
+  /**
+   * UX15 C: 이 요소 클릭에 합친 점 클릭 수 (점이 요소 안, 도착 같음)
+   */
+  merged?: number;
   note?: string;
   /**
    * 확인 전 간선 (of 후보의 이동)
@@ -6186,6 +6296,26 @@ export interface ScreenMapMerge {
  * via the `definition` "ScreenMapCard".
  */
 export interface ScreenMapCard {
+  /**
+   * UX15: 자동 반영 실패 이유 (후보 카드, 또는 고친 내용을 반영하지 못한 확정 화면)
+   */
+  adopt_error?: string;
+  /**
+   * UX15: adopt_error 종류 — content(화면을 다시 저장하거나 고쳐야), retry(다음 지도 열기 때 다시)
+   */
+  adopt_error_kind?: "content" | "retry";
+  /**
+   * UX15: 자동 반영으로 이 확정 화면에 들어온 후보 (세션·키·방식)
+   */
+  auto?: {
+    key: string;
+    mode?: "new" | "merge" | "update";
+    session: string;
+  }[];
+  /**
+   * UX15 E: 같은 입력이 서로 다른 도착 둘 이상으로 가는 입력 수 (조건 note가 모두 있는 것은 빼고 셈)
+   */
+  branches?: number;
   counts: {
     elements: number;
     moves: number;
@@ -6307,6 +6437,10 @@ export interface ScreensSaveParams {
  * via the `definition` "ScreensSaveResult".
  */
 export interface ScreensSaveResult {
+  /**
+   * UX15: 이 저장 뒤 자동 반영(automation.screens.auto_adopt)한 것·실패한 것
+   */
+  adopted?: ScreensAdoptItem[];
   also_matches: {
     node: string;
     title: string | null;
@@ -6344,8 +6478,30 @@ export interface ScreensSaveResult {
     removed: boolean;
     to: string | null;
   }[];
+  /**
+   * UX15 E: 같은 정지 화면에 도착한 최근 이동의 도착을 방금 저장한 더 구체적인 화면으로 고친 것
+   */
+  retargeted?: {
+    from: string;
+    old: string;
+    to: string;
+  }[];
   revision: string;
   shot: "omitted" | "saved";
+}
+/**
+ * UX15 자동 반영 하나: 반영했으면 id·mode·path, 못 했으면 error (후보는 확인 전에 남고 다음 저장 때 다시)
+ *
+ * This interface was referenced by `DaemonRpcMessageDefs`'s JSON-Schema
+ * via the `definition` "ScreensAdoptItem".
+ */
+export interface ScreensAdoptItem {
+  error?: string;
+  id?: string;
+  key: string;
+  mode?: "new" | "merge" | "update";
+  path?: string;
+  session: string;
 }
 /**
  * secrets.create: 녹화 스텝(from_step, 비밀값·확인 필요 글자 구간)의 메모리 원문을 자격 증명 관리자에 그 키로 쓴다. 값을 RPC로 받지 않는다. 키가 이미 있으면 exists
@@ -6746,6 +6902,889 @@ export interface TargetSaveResult {
   preview: PreviewResult | null;
   revision: TargetRevision;
   warnings: string[];
+}
+/**
+ * test_account.create (kb_test_account_create, UX14): 키마다 새 값(접두어 + 날짜 MMDD + 무작위)을 만들어 이 워크스페이스 비밀값(자격 증명 관리자)에 저장한다. 팀 정책 automation.test_accounts.self_create가 꺼져 있으면 policy_denied. 이미 있는 키는 exists(replace면 새 값으로). 만든 키를 묻는 열린 계정 질문은 Agent 답으로 닫는다
+ *
+ * This interface was referenced by `DaemonRpcMessageDefs`'s JSON-Schema
+ * via the `definition` "TestAccountCreateParams".
+ */
+export interface TestAccountCreateParams {
+  /**
+   * @minItems 1
+   * @maxItems 10
+   */
+  keys:
+    | [
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        }
+      ]
+    | [
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        }
+      ]
+    | [
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        }
+      ]
+    | [
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        }
+      ]
+    | [
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        }
+      ]
+    | [
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        }
+      ]
+    | [
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        }
+      ]
+    | [
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        }
+      ]
+    | [
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        }
+      ]
+    | [
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        },
+        {
+          /**
+           * 글자 종류. 없으면 lower_digits (영소문자+숫자)
+           */
+          charset?: "alnum" | "digits" | "lower" | "lower_digits";
+          key: SecretKey;
+          /**
+           * 최대 길이. 없으면 16
+           */
+          max_length?: number;
+          /**
+           * 앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)
+           */
+          prefix?: string;
+        }
+      ];
+  /**
+   * 이미 있는 키도 새 값으로 바꾼다 (계정이 막혔거나 새 계정으로 다시 시작할 때). 없으면 false
+   */
+  replace?: boolean;
+}
+/**
+ * This interface was referenced by `DaemonRpcMessageDefs`'s JSON-Schema
+ * via the `definition` "TestAccountCreateResult".
+ */
+export interface TestAccountCreateResult {
+  /**
+   * 만든 값 (버리는 테스트 계정 — 아이디는 보고에 적어도 된다, 비밀번호 값은 위키·보고·질문에 쓰지 않는다)
+   */
+  accounts: {
+    key: SecretKey;
+    /**
+     * 이미 있던 키를 새 값으로 바꿨다
+     */
+    replaced: boolean;
+    value: string;
+  }[];
+  /**
+   * Agent 답으로 닫은 계정 질문(credential 미지수) ID
+   */
+  answered: string[];
 }
 /**
  * wiki.read (kb_wiki_read, UX7): 위키 페이지 글과 sha256 (kb_wiki_write의 base_sha256)

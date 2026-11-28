@@ -88,6 +88,25 @@ class GameMemory:
         alive = True if check is None else bool(check(ref.pid, ref.created))
         return ref if alive else None
 
+    def ref_of(self, key: str) -> GameRef | None:
+        """주체 키(`job:<작업>`·`agent:<id>`)의 `@game`: 자기 기억, 없으면 사람이 띄운 게임(대체 —
+        `get`과 같은 규칙). UX13 B1 쓰는 중 판정용."""
+        with self._lock:
+            return self._refs.get(key) or self._human
+
+    def pids(self) -> set[int]:
+        """기억한 모든 게임 PID (UX16 F1 — 낯선 같은 게임 판단에서 뺀다)."""
+        with self._lock:
+            refs = [*self._refs.values(), *([self._human] if self._human else [])]
+        return {r.pid for r in refs}
+
+    def keep(self, principal: Principal, pid: int) -> None:
+        """UX16 E1: 실행이 남긴 게임을 그 주체의 `@game`으로 (사람이면 사람 게임으로)."""
+        if game_key(principal) is None:
+            self.remember_human(pid)
+        else:
+            self.remember_pid(principal, pid)
+
     def adopt(self, principal: Principal, ref: GameRef) -> None:
         """그 게임을 이 주체의 게임으로 기억한다 (사람이 띄운 게임을 다시 띄우지 않고 쓸 때)."""
         key = game_key(principal)

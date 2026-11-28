@@ -20,6 +20,10 @@ interface Policy {
   runs: number;
   cheats: boolean;
   categories: unknown[];
+  /** UX14: Agent가 테스트 계정을 직접 만든다 (automation.test_accounts.self_create, 기본 켬) */
+  accounts: boolean;
+  /** UX15: 탐색이 저장한 화면을 바로 지도에 반영 (automation.screens.auto_adopt, 기본 켬) */
+  screens: boolean;
   /** 그대로 남길 자동 수리 키 (profiles·max_adoptions) */
   repairRest: Record<string, unknown>;
 }
@@ -31,8 +35,16 @@ export function automationBlock(p: Policy): Record<string, unknown> {
     auto_repair: { ...p.repairRest, enabled: p.repair, scope: p.scope },
     forbidden: p.forbidden,
     budget: { minutes: p.minutes, runs: p.runs },
+    test_accounts: { self_create: p.accounts },
+    screens: { auto_adopt: p.screens },
   };
 }
+
+export const SCREENS_TEXT =
+  "탐색이 저장한 화면을 확인 없이 바로 화면 지도에 넣어요. 같은 화면이면 합치고, 사람이 쓴 화면·이동은 지우거나 덮지 않아요.";
+
+export const ACCOUNTS_TEXT =
+  "개발 서버처럼 새 계정을 바로 만들 수 있으면 Agent가 테스트 계정을 직접 만듭니다. 이메일·전화 인증이 필요한 가입은 하지 않고 물어봅니다.";
 
 function forbiddenText(f: Forbidden): string {
   return f.kind === "text" ? f.value : f.kind === "target" ? f.path : `화면 ${f.id}`;
@@ -68,6 +80,8 @@ export function Step7Automation() {
         auto_repair?: { enabled?: boolean; scope?: string[] } & Record<string, unknown>;
         forbidden?: Forbidden[];
         budget?: { minutes?: number; runs?: number };
+        test_accounts?: { self_create?: boolean };
+        screens?: { auto_adopt?: boolean };
       };
       const c = info.cheats as { enabled?: boolean; categories?: unknown[] };
       const { enabled, scope, ...rest } = a.auto_repair ?? {};
@@ -80,6 +94,8 @@ export function Step7Automation() {
         // U2 기본값: 치트 사용 켬 (분류가 없으면 무인 사용은 어차피 0)
         cheats: decided ? c.enabled === true : true,
         categories: c.categories ?? [],
+        accounts: a.test_accounts?.self_create ?? true,
+        screens: a.screens?.auto_adopt ?? true,
         repairRest: rest,
       });
       setBase(sha);
@@ -118,7 +134,7 @@ export function Step7Automation() {
       setStepWarnings(7, []);
       setSummary(
         7,
-        `자동 수리 ${p.repair ? "켬" : "끔"} · 금지 동작 ${empty ? "없음" : `${p.forbidden.length}개`} · ${p.minutes}분/${p.runs}회 · 치트 ${p.cheats ? "허용" : "끔"}`,
+        `자동 수리 ${p.repair ? "켬" : "끔"} · 금지 동작 ${empty ? "없음" : `${p.forbidden.length}개`} · ${p.minutes}분/${p.runs}회 · 치트 ${p.cheats ? "허용" : "끔"} · 테스트 계정 ${p.accounts ? "직접 만듦" : "물어봄"} · 화면 지도 ${p.screens ? "바로 반영" : "확인 뒤 반영"}`,
       );
       return true;
     } catch (err) {
@@ -249,6 +265,20 @@ export function Step7Automation() {
               </span>
             </div>
             <div className={css.policyText}>넘으면 멈추고 그때까지 한 일을 보고해요. 예약은 지금 CLI(kookabug agent-job schedule)로 등록해요.</div>
+          </div>
+          <div className={css.policyRow} data-part="test-accounts">
+            <div className={css.policyHead}>
+              테스트 계정 직접 만들기
+              <Switch on={p.accounts} label="테스트 계정 직접 만들기" onChange={(accounts) => update({ accounts })} />
+            </div>
+            <div className={css.policyText}>{ACCOUNTS_TEXT}</div>
+          </div>
+          <div className={css.policyRow} data-part="screens-auto">
+            <div className={css.policyHead}>
+              화면 지도 바로 반영
+              <Switch on={p.screens} label="화면 지도 바로 반영" onChange={(screens) => update({ screens })} />
+            </div>
+            <div className={css.policyText}>{SCREENS_TEXT}</div>
           </div>
           <div className={css.policyRow}>
             <div className={css.policyHead}>

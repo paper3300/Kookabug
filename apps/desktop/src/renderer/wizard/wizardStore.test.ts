@@ -288,8 +288,15 @@ describe("UX5 새 흐름", () => {
       auto_repair: { enabled: true, scope: ["tests/"], max_adoptions: 3 },
       forbidden: [],
       budget: { minutes: 60, runs: 30 },
+      test_accounts: { self_create: true },
+      screens: { auto_adopt: true },
     });
     expect(automationDefault({}).budget).toEqual({ minutes: 60, runs: 30 });
+    // UX15: 화면 지도 바로 반영 — 기본 켬, 끈 값은 그대로
+    expect(automationDefault({ screens: { auto_adopt: false } }).screens).toEqual({ auto_adopt: false });
+    // UX14: 테스트 계정 직접 만들기 — 기본 켬, 끈 값은 그대로
+    expect(automationDefault({}).test_accounts).toEqual({ self_create: true });
+    expect(automationDefault({ test_accounts: { self_create: false } }).test_accounts).toEqual({ self_create: false });
     expect(missingBlocks({ format: "kookabug.workspace/0" })).toEqual({ automation: true, cheats: true, record: true, retention: true });
     expect(missingBlocks({ automation: {}, cheats: {}, record: {}, retention: {} })).toEqual({ automation: false, cheats: false, record: false, retention: false });
   });

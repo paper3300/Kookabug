@@ -21,6 +21,7 @@ from __future__ import annotations
 import contextlib
 import threading
 import time
+import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -31,6 +32,7 @@ from kookabug_core.engine.errors import EngineError
 from kookabug_core.inputs import PlatformUnavailable
 from kookabug_core.inputs.actor import InputActor
 from kookabug_core.inputs.service import InputService, InputSink
+from kookabug_core.known_games import GAME_JOB_PREFIX
 from kookabug_core.record.artifacts import (
     CaptureMeta,
     FindEvidence,
@@ -105,6 +107,12 @@ class WindowsPlatform:
         self._capture = capture
         self._lock = threading.Lock()
         self._processes: dict[int, Process] = {}
+        self.keep_game = False
+        """UX16 E1: 띄우는 게임을 실행 Job 밖 게임 Job으로 (`RunSpec.keep_game` — runner가
+        정한다)."""
+        self._game_jobs: dict[int, Job] = {}
+        """`keep_game`으로 띄운 게임 PID → 그 게임 Job (핸들은 runner가 끝날 때까지 쥔다 — 그 사이
+        daemon이 이름으로 연다)."""
         self._families: dict[int, processes.GameFamily] = {}
         """따라가기 대상 게임 PID → 그 게임의 가족 기록 (UX9 3)."""
         self._refreshed: dict[int, float] = {}
@@ -349,10 +357,35 @@ class WindowsPlatform:
     # ------------------------------------------------------------ 프로세스
 
     def launch(self, path: str, args: Sequence[str], cwd: str | None) -> ProcessRef:
+        if self.keep_game:
+            # UX16 E1: 실행이 끝나도 남길 게임 — 실행 Job 밖, 이 게임만의 이름 있는 Job
+            name = f"{GAME_JOB_PREFIX}{uuid.uuid4().hex}"
+            proc, job = processes.launch_kept(path, list(args), cwd=cwd, job_name=name)
+            with self._lock:
+                self._processes[proc.pid] = proc
+                if job is not None:
+                    self._game_jobs[proc.pid] = job
+            return ProcessRef(proc.pid, Path(path).name)
         proc = processes.launch(path, list(args), cwd=cwd)
         with self._lock:
             self._processes[proc.pid] = proc
         return ProcessRef(proc.pid, Path(path).name)
+
+    def game_job_pids(self) -> set[int]:
+        """`keep_game`으로 띄운 게임 Job 안 프로세스 전부 (UX16 F1 — 낯선 같은 게임에서 뺀다)."""
+        with self._lock:
+            jobs = list(self._game_jobs.values())
+        out: set[int] = set()
+        for job in jobs:
+            with contextlib.suppress(OSError, ValueError):
+                out |= set(job.process_ids())
+        return out
+
+    def game_job_name(self, pid: int) -> str | None:
+        """`keep_game`으로 띄운 그 게임의 Job 이름 (daemon이 이름으로 열어 이어받는다)."""
+        with self._lock:
+            job = self._game_jobs.get(pid)
+        return None if job is None else job.name
 
     def _process(self, process: ProcessRef) -> Process:
         """닫을 프로세스 핸들. `created`가 있으면(창에서 만든 참조 — UX12 검수 1 High 5) 같은
@@ -395,7 +428,9 @@ class WindowsPlatform:
         아래 프로세스), 아니면(붙여 실행의 게임) 그 프로세스 하나."""
         if not self._launched(process):
             return [process.pid]
-        return processes.candidate_pids(process.pid, self.job)
+        with self._lock:
+            game_job = self._game_jobs.get(process.pid)
+        return processes.candidate_pids(process.pid, game_job or self.job)
 
     def _main_window(self, process: ProcessRef, title: str | None) -> int | None:
         """주 창(보이고·최소화·cloaked 아님 중 클라이언트 넓이가 가장 큰 창, UX9 A). 쓸 수 있는 창이

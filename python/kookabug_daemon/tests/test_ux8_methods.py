@@ -401,27 +401,29 @@ def test_same_principal_relaunch_replaces(launch_ws: Path) -> None:
             first = agent.call("app.launch", {})
             started.append(first["pid"])
             assert "replaced_pid" not in first and "reused" not in first
-            others = other.call("app.launch", {})
-            started.append(others["pid"])
             second = agent.call("app.launch", {})
             started.append(second["pid"])
-            # 같은 주체의 이전 게임만 끝났다
+            # 같은 주체의 이전 게임을 끝냈다
             assert second["replaced_pid"] == first["pid"]
             wait_until(lambda: not alive(first["pid"]), timeout=15)
-            for pid in (others["pid"], second["pid"]):
-                assert alive(pid), pid
-            # 사람이 띄운 게임은 Agent 주체의 게임을 건드리지 않는다. 사람이 다시 띄우면 사람이
-            # 전에 띄운 게임을 끝낸다 (UX12 2a — 같은 규칙. Agent가 사람 게임을 쓰는 것은
-            # test_ux12_game.py — 이 검사의 가짜 원천은 실제 프로세스의 생성 시각을 모른다)
+            assert alive(second["pid"])
+            # UX13 B1: 다른 주체(다른 Agent·사람)가 띄워도 같은 게임은 하나만 — 이전 것을 끝낸다
+            # (쓰는 중인 게임의 game_in_use는 test_ux13_game.py)
+            others = other.call("app.launch", {})
+            started.append(others["pid"])
+            assert others["replaced_pid"] == second["pid"]
+            wait_until(lambda: not alive(second["pid"]), timeout=15)
+            # 사람이 띄우고, 다시 띄우면 사람 이전 게임을 끝낸다 (UX12 2a. Agent가 사람 게임을
+            # 쓰는 것은 test_ux12_game.py — 이 검사의 가짜 원천은 실제 프로세스의 생성 시각을
+            # 모른다)
             human = ui.call("app.launch", {})
             started.append(human["pid"])
-            assert "replaced_pid" not in human
+            assert human["replaced_pid"] == others["pid"]
             again = ui.call("app.launch", {})
             started.append(again["pid"])
             assert again["replaced_pid"] == human["pid"]
-            wait_until(lambda: not alive(human["pid"]), timeout=15)
-            for pid in (again["pid"], others["pid"], second["pid"]):
-                assert alive(pid), pid
+            wait_until(lambda: not alive(human["pid"]) and not alive(others["pid"]), timeout=15)
+            assert alive(again["pid"])
     finally:
         kill_all(started)
 

@@ -184,6 +184,8 @@ _VIDEO_FINISH_CALL_S: Final = 2.0
 """`runner.video_finishing` 답을 기다리는 상한 (그때의 `_cutoff`도 넘지 않는다)."""
 _CLOCK_SLACK_S: Final = 0.005
 _FINISH_SLICE_S: Final = 0.05
+FOREIGN_WATCH_S: Final = 3.0
+"""UX16 F1: 같은 실행 파일의 낯선 프로세스를 다시 보는 간격 (프로세스 목록 한 번 — 비용 작게)."""
 """마무리에서 끝을 신호로 받지 못하는 대상(액터 스레드)을 다시 보는 간격."""
 FINISH_RESERVE_S: Final = 1.0
 """마무리 유예에서 녹화 기다림 뒤의 최종 기록(`run.end`·영상 마무리·`run.json`·임대권·채널 닫기)에
@@ -440,6 +442,12 @@ class Runner:
         self._sink: _JournalSink | None = None
         self._attach: AttachStart | None = None
         """붙여 실행의 게임 창 (UX7 D — 플랫폼을 연 뒤 사양의 바인딩으로 정한다)."""
+        self._watch_lock = threading.Lock()
+        self._own_pids: set[int] = set()
+        """이 실행이 띄운 프로세스 (UX16 F1 — 낯선 같은 게임에서 뺀다)."""
+        self._foreign: list[tuple[int, str]] = []
+        """본 낯선 같은 실행 파일 프로세스 (PID, 시각)."""
+        self._watch_stop = threading.Event()
 
     @property
     def worker(self) -> WorkerProcess | None:
@@ -735,7 +743,12 @@ class Runner:
 
         # 9. 실행 (영상을 남길 수 있으면 인코더 준비가 끝난 뒤 첫 스텝)
         self._wait_video_probe(program)
-        return self._run_program(program, registry)
+        # 게임 실행 파일은 사용자 설정(.kookabug/local.json)일 수 있다 — 원래 워크스페이스에서
+        self._start_foreign_watch(workspace)
+        try:
+            return self._run_program(program, registry)
+        finally:
+            self._watch_stop.set()
 
     def _start_worker(
         self,
@@ -887,6 +900,8 @@ class Runner:
                 store=store,
                 engines=_platform_engines(store, workspace),
             )
+            # UX16 E1: 실행이 끝나도 남길 게임은 실행 Job 밖 게임 Job으로 띄운다
+            self.platform.keep_game = spec.keep_game
             return None
         if kind == "fake" and spec.platform.scenario is not None:
             try:
@@ -1037,6 +1052,93 @@ class Runner:
 
         return guard
 
+    def _before_launch(self) -> Callable[[str], Sequence[str]] | None:
+        """게임을 띄우기 직전 (UX13 B1): daemon이 기억하는 같은 실행 파일의 게임을 끝낸다. 사양에
+        기억한 게임이 없으면 None."""
+        games = self.spec.games
+        if not games:
+            return None
+        from kookabug_core.known_games import replace_known
+
+        return lambda path: replace_known(games, path)
+
+    def _after_launch(self) -> Callable[[Any, str, str], None]:
+        """게임을 띄운 직후: 이 실행이 띄운 PID를 기억하고(UX16 F1 — 낯선 같은 게임 판단에서
+        뺀다), `keep_game`이면 `game.kept`를 남긴다 (E1 — 감독자가 실행 Job을 넘긴다)."""
+        windows = self.spec.platform.kind == "windows"
+
+        def after(process: Any, path: str, step: str) -> None:
+            with self._watch_lock:
+                self._own_pids.add(process.pid)
+            if not (self.spec.keep_game and windows):
+                return
+            from kookabug_core.win import identify
+
+            ident = identify(process.pid)
+            event: dict[str, Any] = {
+                "event": "game.kept",
+                "pid": process.pid,
+                "created": "" if ident is None else str(ident.created),
+                "executable": path,
+                "step": step,
+            }
+            name_of = getattr(self.platform, "game_job_name", None)
+            job = None if name_of is None else name_of(process.pid)
+            if job is not None:
+                event["job"] = job  # daemon이 이름으로 열어 이어받는다 (runner가 끝나기 전에)
+            self._emit(event)
+
+        return after
+
+    def _start_foreign_watch(self, workspace: Workspace) -> None:
+        """UX16 F1: 실행 중 게임 설정의 실행 파일과 같은 경로의 프로세스가 새로 뜨면(이 실행이
+        띄운 것·Kookabug이 기억하는 게임이 아니면) `foreign_game_process`를 남긴다. 시작 때 이미 떠
+        있던 것은 daemon이 시작 결과에 알린다. 끄지 않는다 (읽기만)."""
+        if self.spec.platform.kind != "windows" or self.spec.attach is not None:
+            return
+        try:
+            found = workspace.lookup_setting(
+                "game.executable",
+                RunOptions(settings=dict(self.spec.settings), profile=self.spec.profile),
+            )
+        except Exception:
+            return
+        executable = found.value if found.found else None
+        if not isinstance(executable, str) or not executable.strip():
+            return
+        from kookabug_core.win.procscan import same_executable_pids
+
+        try:
+            baseline = set(same_executable_pids(executable))
+        except Exception:
+            return
+        known = {g.pid for g in self.spec.games}
+        stop = self._watch_stop
+
+        def watch() -> None:
+            while not stop.wait(FOREIGN_WATCH_S):
+                try:
+                    now = same_executable_pids(executable)
+                    job = self.job
+                    inside = set(job.process_ids()) if job is not None else set()
+                    kept = getattr(self.platform, "game_job_pids", None)
+                    if kept is not None:
+                        inside |= kept()  # keep_game 게임 Job (실행 Job 밖)
+                except Exception:
+                    continue
+                with self._watch_lock:
+                    own = set(self._own_pids)
+                for pid in sorted(now):
+                    if pid in baseline or pid in known or pid in own or pid in inside:
+                        continue
+                    baseline.add(pid)  # 한 번만 알린다
+                    at = time.strftime("%H:%M:%S")
+                    self._foreign.append((pid, at))
+                    with contextlib.suppress(Exception):
+                        self._emit({"event": "foreign_game_process", "pid": pid, "at": at})
+
+        threading.Thread(target=watch, name="runner-foreign-game", daemon=True).start()
+
     def _attach_window(self, attach: AttachSpec) -> AttachStart | None:
         """사양의 게임 창 바인딩 → 실행 플랫폼의 창 참조 (닫혔거나 다른 프로세스면 None)."""
         from kookabug_sdk.types import ProcessRef
@@ -1067,6 +1169,8 @@ class Runner:
                     unattended=self.spec.unattended,
                     input_guard=self._input_guard(),
                     attach=self._attach,
+                    before_launch=self._before_launch(),
+                    after_launch=self._after_launch(),
                 ),
             )
             self._set_qa(program, trace=result.qa)
@@ -1401,6 +1505,13 @@ class Runner:
         }
         if end.secret:
             event["secret_paths"] = ["/reason"]
+        if end.code == "window_gone" and self._foreign:
+            # UX16 F1: 같은 실행 파일의 낯선 프로세스가 떴다 — 환경 원인 후보를 이유에 붙인다
+            pid, at = self._foreign[0]
+            event["reason"] = (
+                f"{end.reason} — 같은 실행 파일의 다른 프로세스(PID {pid})가 {at}에 떴다 "
+                "— 바깥 원인일 수 있음"
+            )
         assert self.controller is not None
         reason = self.controller.cancel_reason
         if reason is not None:

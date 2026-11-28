@@ -132,15 +132,25 @@ class AppLaunchParams(BaseModel):
     profile: str | None = None
 
 
+class ForeignGamePid(RootModel[int]):
+    root: Annotated[int, Field(ge=0)]
+
+
 class AppLaunchResult(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    foreign_game_pids: Annotated[
+        list[ForeignGamePid] | None,
+        Field(
+            description="UX16 F1: 시작 전에 이미 떠 있던 게임 설정의 실행 파일과 같은 프로세스 중 Kookabug이 기억하지 않는 것 (다른 작업·사람이 띄움 — 끄지 않는다, 알리기만). 없으면 없다"
+        ),
+    ] = None
     pid: Annotated[int, Field(ge=1, le=9007199254740991)]
     replaced_pid: Annotated[
         int | None,
         Field(
-            description="UX8: 같은 주체가 전에 kb_app_launch로 띄워 아직 살아 있던 게임을 먼저 끝냈다 (그 PID)",
+            description="UX8: 같은 주체가 전에 kb_app_launch로 띄워 아직 살아 있던 게임을 먼저 끝냈다 (그 PID). UX13: 다른 주체가 띄운 같은 실행 파일의 게임을 끝낸 것도 (다른 작업·탐색이 쓰는 게임이면 끄지 않고 game_in_use)",
             ge=1,
             le=9007199254740991,
         ),
@@ -443,6 +453,37 @@ class ExploreStartParams(BaseModel):
     max_steps: Annotated[int | None, Field(ge=1, le=1000)] = None
     title: Annotated[str, Field(min_length=1)]
     window: str | None = None
+
+
+class Replaced(BaseModel):
+    """
+    UX16 검수 1 Mid: 이 걸음이 새 자동 세션을 열면서 닫은 지난 자동 세션 — budget = 스텝 예산을 다 씀, idle = 한동안 걸음 없음
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str
+    reason: Literal["budget", "idle"]
+
+
+class ExploreSession(BaseModel):
+    """
+    UX16 D1: 이 걸음을 기록한 탐색 세션. implicit = 세션 없이 걸어 자동으로 연 세션, opened = 이 걸음에서 열었다. 세션이 없으면 없다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    id: str
+    implicit: bool
+    opened: bool
+    replaced: Annotated[
+        Replaced | None,
+        Field(
+            description="UX16 검수 1 Mid: 이 걸음이 새 자동 세션을 열면서 닫은 지난 자동 세션 — budget = 스텝 예산을 다 씀, idle = 한동안 걸음 없음"
+        ),
+    ] = None
 
 
 class Move(BaseModel):
@@ -1184,7 +1225,12 @@ class Kb8JobsActivityEntry(BaseModel):
         extra="forbid",
     )
     at: str
-    result: Annotated[str, Field(description="ok 또는 오류 코드")]
+    result: Annotated[
+        str,
+        Field(
+            description="ok 또는 오류 코드. UX13: waiting = kb_question_wait가 사람 답을 기다리기 시작함 (끝나면 그 호출의 줄이 따로 남는다)"
+        ),
+    ]
     seq: Annotated[int, Field(ge=1)]
     target: str
     tool: str
@@ -1338,7 +1384,7 @@ class File(RootModel[str]):
 
 class Kb8KnowledgeSearchParams(BaseModel):
     """
-    knowledge.search (kb_knowledge_search): 지식 항목(주장·경험칙·치트·미지수)의 ID·글자에서 찾는다 (대소문자·공백 무시 포함)
+    knowledge.search (kb_knowledge_search): 지식 항목(주장·경험칙·치트·미지수)의 ID·글자와 위키 본문(UX16, files가 없을 때)에서 찾는다 (대소문자·공백 무시 포함)
     """
 
     model_config = ConfigDict(
@@ -1361,12 +1407,29 @@ class Match(BaseModel):
     text: str
 
 
+class WikiItem(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    line: Annotated[int, Field(description="1부터 세는 줄 번호", ge=1)]
+    path: str
+    snippet: str
+    title: str
+
+
 class Kb8KnowledgeSearchResult(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
     matches: list[Match]
     truncated: bool
+    wiki: Annotated[
+        list[WikiItem] | None,
+        Field(
+            description="UX16 C1: 위키 본문(wiki/**/*.md, index·log 제외)에서 맞은 줄 — 같은 페이지는 3줄, 전체 20곳까지. files를 주면 찾지 않는다(없음)"
+        ),
+    ] = None
+    wiki_truncated: bool | None = None
 
 
 class BaseRevision(RootModel[str]):
@@ -1458,22 +1521,6 @@ class Kb8LooseResult(BaseModel):
 
 
 type PlaybooksAdditionalProperty = Annotated[int, Field(ge=1)]
-
-
-class Kb8ProjectQaInfoResult(BaseModel):
-    """
-    project.qa_info (kb_project_info): 플레이북 판·원본 상태·자동화 정책·치트 설정·경고 (M8 3.4·3.10·3.12)
-    """
-
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    automation: dict[str, Any]
-    cheats: dict[str, Any]
-    job: dict[str, Any] | None
-    playbooks: dict[str, PlaybooksAdditionalProperty]
-    sources: list[dict[str, Any]]
-    warnings: list[str]
 
 
 class Kb8ReportDecideParams(BaseModel):
@@ -2045,16 +2092,6 @@ class ProjectAutomationSet(BaseModel):
     renderer: Literal[True]
     result: Kb8ConfigBlockResult
     tool: Literal["ui_only"]
-
-
-class ProjectQaInfo(BaseModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    params: EmptyParams
-    renderer: Literal[True]
-    result: Kb8ProjectQaInfoResult
-    tool: Literal["kb_project_info"]
 
 
 class ProjectSourcesSet(BaseModel):
@@ -2970,6 +3007,8 @@ class RequestFailedCode(
             "question_limit",
             "secret_missing",
             "basis_probe",
+            "game_in_use",
+            "policy_denied",
         ]
     ]
 ):
@@ -3095,9 +3134,11 @@ class RequestFailedCode(
             "question_limit",
             "secret_missing",
             "basis_probe",
+            "game_in_use",
+            "policy_denied",
         ],
         Field(
-            description="-32100 request_failed의 종류 (M2 계획 2.4 오류 표). 캡처·창 오류는 M1 플랫폼 코드 그대로. M3: read_only(스냅샷 그래프 저장), not_paused(멈추지 않은 실행에 Step), run_not_debuggable(이 daemon이 띄운 UI 실행이 아님). M4 녹화: recording_active(이 daemon이 녹화 중이라 실행 거부 — starting 포함), input_lease_busy(입력 임대권을 다른 주체가 쥠), not_owner(녹화 세션을 연 연결이 아님), recorder_state_invalid(지금 녹화 상태에 맞지 않는 조작·없는 커밋 토큰), hook_failed(훅 프로세스를 띄우지 못함), hook_lost·input_overflow(훅이 끊김·중요 입력 유실로 녹화가 멈춤), no_frame(고를 프레임이 없음), 커밋 거부 classification_pending(비밀 판정 중)·text_review_required(확인 필요 입력)·secret_unresolved(키 없는 비밀값)·target_missing(대상 없는 클릭)·secret_region_overlap(비밀번호 칸과 겹치는 영역). M5: toolset_disabled(agent 연결이 켜지 않은 툴셋의 메서드 — 판정 전), force_not_allowed(agent 연결의 graph.save force), patch_invalid(graph.patch 연산이 틀림), agent_use_safe_api(agent 연결의 기록 원문 경로 — run.index·children·step·file·compare·subscribe, runs/ 이미지의 target.load_image·preview), secret_step(비밀값 스텝·agent_withhold 증거), unclassified_run(비밀값 분류 없는 옛 기록의 파일), not_evidence(그 실행의 증거 파일이 아님), video_not_served(영상 조각), recorder_frame(녹화 세션 프레임), sensitive_region(sensitive target이 보이는 화면의 OCR), frame_not_owned(agent 연결이 다른 연결이 만든 정지 화면을 씀). M5 B3: approval_required(사람 확인 필요 — data.reason no_approver면 확인할 사람 연결 없음), approval_denied(사람이 거부), approval_timeout(120초 안에 답 없음), always_not_allowed(control 도구에 항상 허용), settings_invalid(형식이 틀린 설정 파일 — 고치지 않음). M5 SECFIX: recorder_store_unclean(녹화 임시 파일을 정리하지 못함 — 메모리 스텝은 바뀌었고 daemon이 다시 정리한다). M6: plugin_failed(플러그인 작업 오류 — data.plugin_error의 code·stage·message, plugin_busy 포함), op_not_found(승인·취소할 플러그인 작업·미리보기가 없음 — 5분 지남·끝남). M7: frame_protected(보호 판정을 통과하지 못한 정지 화면 — data.reason 사유·message 안내, 민감 target 사유는 sensitive_region 그대로), protect_record_failed(UX11부터 쓰지 않음 — 옛 비밀값 보호 기록). M7 탐색: agent_only(에이전트 연결 전용 메서드), explore_active(이 연결에 탐색 세션이 이미 있음), explore_not_active(탐색 세션 없음), explore_budget_exhausted(스텝 예산 다 씀 — 판정 전), screen_exists(확정 화면과 같은 키), detect_not_matching(판정 조건이 그 정지 화면에서 맞지 않음), secret_in_text(글자 필드에 작업 토큰 원문 — data.field, UX11부터 게임 비밀값은 보지 않음), secret_unchecked(UX11부터 쓰지 않음), screens_busy(화면 지도 잠금) M8 B4: job_token_invalid(작업 토큰이 틀림·만료·폐기 — 연결 거부), job_only(작업 토큰 연결 전용 메서드), forbidden_visible(금지 문구·target·화면이 보여 입력하지 않음 — data.kind·value), forbidden_unverifiable(화면·OCR·target 확인 실패로 입력하지 않음), stalled_repeat(같은 작업에서 같은 실패 3번 — 그 테스트를 다시 돌리지 않음), case_resolution_reserved(사건 resolved·closed는 Kookabug·사람만), case_closed(닫힌 사건), verification_active(자동 채택 검증 실행 중이라 게임 입력을 받지 않음), 지식 연산 거부(duplicate_id·basis_required·basis_unknown·basis_hash_mismatch·basis_derived·human_basis_reserved·adoption_reserved·answer_reserved·too_large·path_alias) UX2: source_unavailable(원본을 읽을 수 없음 — data.reason missing·unreadable·unchecked_url·duplicate_id), unsupported_format(텍스트·docx·xlsx·pptx가 아님·너무 큼·깨짐 — data.reason), setting_not_allowed(허용 목록 밖 설정 키 제안) UX7: basis_probe(붙여 실행 agent_attach 기록은 사건·지식 근거로 쓰지 않는다)",
+            description="-32100 request_failed의 종류 (M2 계획 2.4 오류 표). 캡처·창 오류는 M1 플랫폼 코드 그대로. M3: read_only(스냅샷 그래프 저장), not_paused(멈추지 않은 실행에 Step), run_not_debuggable(이 daemon이 띄운 UI 실행이 아님). M4 녹화: recording_active(이 daemon이 녹화 중이라 실행 거부 — starting 포함), input_lease_busy(입력 임대권을 다른 주체가 쥠), not_owner(녹화 세션을 연 연결이 아님), recorder_state_invalid(지금 녹화 상태에 맞지 않는 조작·없는 커밋 토큰), hook_failed(훅 프로세스를 띄우지 못함), hook_lost·input_overflow(훅이 끊김·중요 입력 유실로 녹화가 멈춤), no_frame(고를 프레임이 없음), 커밋 거부 classification_pending(비밀 판정 중)·text_review_required(확인 필요 입력)·secret_unresolved(키 없는 비밀값)·target_missing(대상 없는 클릭)·secret_region_overlap(비밀번호 칸과 겹치는 영역). M5: toolset_disabled(agent 연결이 켜지 않은 툴셋의 메서드 — 판정 전), force_not_allowed(agent 연결의 graph.save force), patch_invalid(graph.patch 연산이 틀림), agent_use_safe_api(agent 연결의 기록 원문 경로 — run.index·children·step·file·compare·subscribe, runs/ 이미지의 target.load_image·preview), secret_step(비밀값 스텝·agent_withhold 증거), unclassified_run(비밀값 분류 없는 옛 기록의 파일), not_evidence(그 실행의 증거 파일이 아님), video_not_served(영상 조각), recorder_frame(녹화 세션 프레임), sensitive_region(sensitive target이 보이는 화면의 OCR), frame_not_owned(agent 연결이 다른 연결이 만든 정지 화면을 씀). M5 B3: approval_required(사람 확인 필요 — data.reason no_approver면 확인할 사람 연결 없음), approval_denied(사람이 거부), approval_timeout(120초 안에 답 없음), always_not_allowed(control 도구에 항상 허용), settings_invalid(형식이 틀린 설정 파일 — 고치지 않음). M5 SECFIX: recorder_store_unclean(녹화 임시 파일을 정리하지 못함 — 메모리 스텝은 바뀌었고 daemon이 다시 정리한다). M6: plugin_failed(플러그인 작업 오류 — data.plugin_error의 code·stage·message, plugin_busy 포함), op_not_found(승인·취소할 플러그인 작업·미리보기가 없음 — 5분 지남·끝남). M7: frame_protected(보호 판정을 통과하지 못한 정지 화면 — data.reason 사유·message 안내, 민감 target 사유는 sensitive_region 그대로), protect_record_failed(UX11부터 쓰지 않음 — 옛 비밀값 보호 기록). M7 탐색: agent_only(에이전트 연결 전용 메서드), explore_active(이 연결에 탐색 세션이 이미 있음), explore_not_active(탐색 세션 없음), explore_budget_exhausted(스텝 예산 다 씀 — 판정 전), screen_exists(확정 화면과 같은 키), detect_not_matching(판정 조건이 그 정지 화면에서 맞지 않음), secret_in_text(글자 필드에 작업 토큰 원문 — data.field, UX11부터 게임 비밀값은 보지 않음), secret_unchecked(UX11부터 쓰지 않음), screens_busy(화면 지도 잠금) M8 B4: job_token_invalid(작업 토큰이 틀림·만료·폐기 — 연결 거부), job_only(작업 토큰 연결 전용 메서드), forbidden_visible(금지 문구·target·화면이 보여 입력하지 않음 — data.kind·value), forbidden_unverifiable(화면·OCR·target 확인 실패로 입력하지 않음), stalled_repeat(같은 작업에서 같은 실패 3번 — 그 테스트를 다시 돌리지 않음), case_resolution_reserved(사건 resolved·closed는 Kookabug·사람만), case_closed(닫힌 사건), verification_active(자동 채택 검증 실행 중이라 게임 입력을 받지 않음), 지식 연산 거부(duplicate_id·basis_required·basis_unknown·basis_hash_mismatch·basis_derived·human_basis_reserved·adoption_reserved·answer_reserved·too_large·path_alias) UX2: source_unavailable(원본을 읽을 수 없음 — data.reason missing·unreadable·unchecked_url·duplicate_id), unsupported_format(텍스트·docx·xlsx·pptx가 아님·너무 큼·깨짐 — data.reason), setting_not_allowed(허용 목록 밖 설정 키 제안) UX7: basis_probe(붙여 실행 agent_attach 기록은 사건·지식 근거로 쓰지 않는다) UX13: game_in_use(띄우려는 같은 게임을 다른 작업·탐색이 쓰는 중 — 아무것도 끄지 않음) UX14: policy_denied(팀 정책이 꺼 둔 Agent 동작 — 테스트 계정 만들기)",
             title="RequestFailedCode",
         ),
     ]
@@ -3322,14 +3363,36 @@ class RunStatusParams(BaseModel):
         extra="forbid",
     )
     run_id: RunId
+    until: Annotated[
+        Literal["attention", "end"] | None,
+        Field(
+            description="UX16: attention(기본)이면 기다리는 동안 주의 사건(처리되지 않은 fail·오류·재시도 끝 실패·창 바뀜·취소·제어 끊김·낯선 같은 게임 프로세스 — 다음 노드를 이은 fail 갈래·재시도 뒤 성공은 아님)이 생겨도 바로 돌려준다. end면 끝날 때까지만"
+        ),
+    ] = None
     wait_ms: Annotated[
         int | None,
         Field(
-            description="UX7: 끝나기를 이만큼 기다린다 (daemon 안에서 — 호출 한 번, UX8: 최대 60000)",
+            description="UX7: 끝나기를 이만큼 기다린다 (daemon 안에서 — 호출 한 번, UX16: 최대 600000)",
             ge=0,
-            le=60000,
+            le=600000,
         ),
     ] = None
+
+
+class Progress1(BaseModel):
+    """
+    UX16: 진행 요약 (Agent 연결만) — 지금 노드 제목, 경과, 마지막 주의 사건 몇 줄
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    attention: list[str]
+    elapsed_ms: Annotated[int | None, Field(ge=0)]
+    new_attention: Annotated[
+        int, Field(description="이번 기다림 동안 새로 생긴 주의 사건 수", ge=0)
+    ]
+    node: str | None
 
 
 class RunStepResult(BaseModel):
@@ -3368,6 +3431,15 @@ class FailurePath(RootModel[list[str]]):
     root: Annotated[list[str], Field(description="실패 위치 호출 경로 (노드 ID)", min_length=1)]
 
 
+class AutoItem1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    key: str
+    mode: Literal["new", "merge", "update"] | None = None
+    session: str
+
+
 class Counts(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -3393,6 +3465,29 @@ class ScreenMapCard(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    adopt_error: Annotated[
+        str | None,
+        Field(
+            description="UX15: 자동 반영 실패 이유 (후보 카드, 또는 고친 내용을 반영하지 못한 확정 화면)"
+        ),
+    ] = None
+    adopt_error_kind: Annotated[
+        Literal["content", "retry"] | None,
+        Field(
+            description="UX15: adopt_error 종류 — content(화면을 다시 저장하거나 고쳐야), retry(다음 지도 열기 때 다시)"
+        ),
+    ] = None
+    auto: Annotated[
+        list[AutoItem1] | None,
+        Field(description="UX15: 자동 반영으로 이 확정 화면에 들어온 후보 (세션·키·방식)"),
+    ] = None
+    branches: Annotated[
+        int | None,
+        Field(
+            description="UX15 E: 같은 입력이 서로 다른 도착 둘 이상으로 가는 입력 수 (조건 note가 모두 있는 것은 빼고 셈)",
+            ge=0,
+        ),
+    ] = None
     counts: Counts
     description: Annotated[
         str | None, Field(description="M7 B5: 화면 설명 (사이드바 선택 섹션)")
@@ -3431,8 +3526,18 @@ class ScreenMapEdge(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    branch: Annotated[
+        Literal["noted", "unexplained"] | None,
+        Field(
+            description="UX15 E: 같은 출발·같은 입력이 다른 도착으로도 간다. noted = 그 이동들에 모두 note(조건)가 있다"
+        ),
+    ] = None
     from_: Annotated[str, Field(alias="from")]
     label: str
+    merged: Annotated[
+        int | None,
+        Field(description="UX15 C: 이 요소 클릭에 합친 점 클릭 수 (점이 요소 안, 도착 같음)", ge=1),
+    ] = None
     note: str | None = None
     pending: Annotated[bool | None, Field(description="확인 전 간선 (of 후보의 이동)")] = None
     sources: list[dict[str, Any]]
@@ -3452,6 +3557,22 @@ class ScreenReadTextParams(BaseModel):
     )
     frame_id: Annotated[str, Field(min_length=1)]
     rect: Rect | None = None
+
+
+class ScreensAdoptItem(BaseModel):
+    """
+    UX15 자동 반영 하나: 반영했으면 id·mode·path, 못 했으면 error (후보는 확인 전에 남고 다음 저장 때 다시)
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    error: str | None = None
+    id: str | None = None
+    key: str
+    mode: Literal["new", "merge", "update"] | None = None
+    path: str | None = None
+    session: str
 
 
 class ScreensCandidateRef(BaseModel):
@@ -3878,6 +3999,15 @@ class RelocatedItem(BaseModel):
     to: str | None
 
 
+class RetargetedItem(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    from_: Annotated[str, Field(alias="from")]
+    old: str
+    to: str
+
+
 class ScreensSaveVia1(BaseModel):
     """
     이동 입력: 요소 클릭·점 클릭(프레임 물리 픽셀)·키·기다림(입력 없이 저절로 바뀜)
@@ -4099,6 +4229,65 @@ class TargetRevision(RootModel[str]):
     ]
 
 
+class Key(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    charset: Annotated[
+        Literal["alnum", "digits", "lower", "lower_digits"] | None,
+        Field(description="글자 종류. 없으면 lower_digits (영소문자+숫자)"),
+    ] = None
+    key: SecretKey
+    max_length: Annotated[int | None, Field(description="최대 길이. 없으면 16", ge=4, le=64)] = None
+    prefix: Annotated[
+        str | None,
+        Field(
+            description="앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)"
+        ),
+    ] = None
+
+
+class TestAccountCreateParams(BaseModel):
+    """
+    test_account.create (kb_test_account_create, UX14): 키마다 새 값(접두어 + 날짜 MMDD + 무작위)을 만들어 이 워크스페이스 비밀값(자격 증명 관리자)에 저장한다. 팀 정책 automation.test_accounts.self_create가 꺼져 있으면 policy_denied. 이미 있는 키는 exists(replace면 새 값으로). 만든 키를 묻는 열린 계정 질문은 Agent 답으로 닫는다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    keys: Annotated[list[Key], Field(max_length=10, min_length=1)]
+    replace: Annotated[
+        bool | None,
+        Field(
+            description="이미 있는 키도 새 값으로 바꾼다 (계정이 막혔거나 새 계정으로 다시 시작할 때). 없으면 false"
+        ),
+    ] = None
+
+
+class Account(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    key: SecretKey
+    replaced: Annotated[bool, Field(description="이미 있던 키를 새 값으로 바꿨다")]
+    value: Annotated[str, Field(min_length=1)]
+
+
+class TestAccountCreateResult(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    accounts: Annotated[
+        list[Account],
+        Field(
+            description="만든 값 (버리는 테스트 계정 — 아이디는 보고에 적어도 된다, 비밀번호 값은 위키·보고·질문에 쓰지 않는다)"
+        ),
+    ]
+    answered: Annotated[
+        list[str], Field(description="Agent 답으로 닫은 계정 질문(credential 미지수) ID")
+    ]
+
+
 class Timestamp(RootModel[str]):
     root: Annotated[
         str,
@@ -4158,6 +4347,7 @@ class ToolName(
             "kb_source_list",
             "kb_source_read",
             "kb_target_create",
+            "kb_test_account_create",
             "kb_toolset_enable",
             "kb_triage_signals",
             "kb_wiki_read",
@@ -4213,6 +4403,7 @@ class ToolName(
             "kb_source_list",
             "kb_source_read",
             "kb_target_create",
+            "kb_test_account_create",
             "kb_toolset_enable",
             "kb_triage_signals",
             "kb_wiki_read",
@@ -4234,6 +4425,16 @@ class Toolset(
     root: Annotated[
         Literal["cases", "control", "core", "graph_edit", "knowledge", "observe", "run", "screens"],
         Field(description="MCP 툴셋 (구현 계획 7장). core는 늘 켜져 있다", title="Toolset"),
+    ]
+
+
+class TypeMethod(RootModel[Literal["keys", "unicode"]]):
+    root: Annotated[
+        Literal["keys", "unicode"],
+        Field(
+            description="UX16: 글자를 보내는 방법. unicode(기본) = 글자 그대로(KEYEVENTF_UNICODE), keys = 글자마다 지금 자판의 가상 키 누르기·떼기(필요하면 shift) — 게임 콘솔처럼 글자 입력이 안 들어가는 칸용. 지금 자판에 없는 글자는 거부, 한국어 입력기가 켜진 창에서는 한글로 바뀔 수 있다",
+            title="TypeMethod",
+        ),
     ]
 
 
@@ -4879,6 +5080,12 @@ class ControlResult(BaseModel):
     error: Annotated[ControlError | None, Field(title="ControlError")] = None
     run_id: RunId
     verdict: Verdict
+    warning: Annotated[
+        str | None,
+        Field(
+            description="UX16 2라운드 B: method keys 글자 입력 직전 대상 창 입력기가 한글 모드로 읽혔다 (보내기는 했다 — 화면 확인)"
+        ),
+    ] = None
 
 
 class ControlTypeParams(BaseModel):
@@ -4889,6 +5096,7 @@ class ControlTypeParams(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    method: TypeMethod | None = None
     point: Annotated[
         list[PointItem] | None,
         Field(description="[x, y] 클라이언트 영역 물리 픽셀", max_length=2, min_length=2),
@@ -4958,6 +5166,7 @@ class ExploreStepParams(BaseModel):
     button: Literal["left", "middle", "right"] | None = None
     count: Annotated[int | None, Field(ge=1, le=3)] = None
     keys: Annotated[str | None, Field(min_length=1)] = None
+    method: TypeMethod | None = None
     point: Annotated[
         list[PointItem] | None,
         Field(description="[x, y] 클라이언트 영역 물리 픽셀", max_length=2, min_length=2),
@@ -5264,6 +5473,50 @@ class Kb8JobEndResult(BaseModel):
         | None
     ) = None
     used: Kb8JobUsed | None = None
+
+
+class Page(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    modified: Timestamp
+    path: str
+    title: str
+
+
+class Wiki(BaseModel):
+    """
+    UX16 C2: 위키 페이지 목록 (index·log·reports 제외, 최근 수정순 30개까지). total은 전체 수, reports는 보고 페이지 수
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    pages: list[Page]
+    reports: Annotated[int, Field(ge=0)]
+    total: Annotated[int, Field(ge=0)]
+
+
+class Kb8ProjectQaInfoResult(BaseModel):
+    """
+    project.qa_info (kb_project_info): 플레이북 판·원본 상태·자동화 정책·치트 설정·경고 (M8 3.4·3.10·3.12)
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    automation: dict[str, Any]
+    cheats: dict[str, Any]
+    job: dict[str, Any] | None
+    playbooks: dict[str, PlaybooksAdditionalProperty]
+    sources: list[dict[str, Any]]
+    warnings: list[str]
+    wiki: Annotated[
+        Wiki | None,
+        Field(
+            description="UX16 C2: 위키 페이지 목록 (index·log·reports 제외, 최근 수정순 30개까지). total은 전체 수, reports는 보고 페이지 수"
+        ),
+    ] = None
 
 
 class Settings1(BaseModel):
@@ -5674,6 +5927,16 @@ class PluginsUpgrade(BaseModel):
     tool: Literal["ui_only"]
 
 
+class ProjectQaInfo(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    params: EmptyParams
+    renderer: Literal[True]
+    result: Kb8ProjectQaInfoResult
+    tool: Literal["kb_project_info"]
+
+
 class ProjectSetupSet(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -5902,6 +6165,16 @@ class TargetReadText(BaseModel):
     renderer: Literal[True]
     result: TargetReadTextResult
     tool: Literal["ui_only"]
+
+
+class TestAccountCreate(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    params: TestAccountCreateParams
+    renderer: Literal[False]
+    result: TestAccountCreateResult
+    tool: Literal["kb_test_account_create"]
 
 
 class WikiRead(BaseModel):
@@ -6372,8 +6645,21 @@ class QuestionWaitResult(BaseModel):
     answered: bool
     id: str
     kind: Literal["credential", "question"]
+    missing_keys: Annotated[
+        list[SecretKey] | None,
+        Field(
+            description="UX13 credential: 답한 뒤에도 등록되지 않은 선택 키 — 그 키는 쓰지 않는다 (없으면 빈 목록과 같다)"
+        ),
+    ] = None
+    optional_keys: Annotated[
+        list[SecretKey] | None,
+        Field(description="UX13 credential: 물은 키 중 선택 키 (사람이 비워 둘 수 있다)"),
+    ] = None
     secret_keys: Annotated[
-        list[SecretKey], Field(description="credential: 등록된 키 이름 (값 아님)")
+        list[SecretKey],
+        Field(
+            description="credential: 물은 키 이름 (값 아님). 선택 키 중 등록되지 않은 것은 missing_keys"
+        ),
     ]
     state: Literal["answered", "dropped", "open"]
     waited_ms: Annotated[int, Field(ge=0)]
@@ -6804,6 +7090,12 @@ class RunStartParams(BaseModel):
         ),
     ] = None
     idempotency_key: Annotated[str | None, Field(min_length=1)] = None
+    keep_game: Annotated[
+        bool | None,
+        Field(
+            description="UX16 E1: 실행이 끝나도(pass·fail·error) 이 실행이 띄운 게임을 끄지 않고 부른 주체의 게임(@game)으로 넘긴다. 그래프의 게임 종료 노드는 그대로 끈다. 붙여 실행에는 해당 없음"
+        ),
+    ] = None
     path: WorkspacePath
     profile: str | None = None
     settings: Annotated[
@@ -6815,6 +7107,12 @@ class RunStartResult(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    foreign_game_pids: Annotated[
+        list[ForeignGamePid] | None,
+        Field(
+            description="UX16 F1: 시작 전에 이미 떠 있던 게임 설정의 실행 파일과 같은 프로세스 중 Kookabug이 기억하지 않는 것 (다른 작업·사람이 띄움 — 끄지 않는다, 알리기만). 없으면 없다"
+        ),
+    ] = None
     graph: WorkspacePath
     run_dir: str
     run_id: RunId
@@ -6837,6 +7135,12 @@ class RunStatusResult(BaseModel):
     graph: WorkspacePath
     last_seq: Annotated[int, Field(ge=0, le=9007199254740991)]
     outcome: RunOutcome | None
+    progress: Annotated[
+        Progress1 | None,
+        Field(
+            description="UX16: 진행 요약 (Agent 연결만) — 지금 노드 제목, 경과, 마지막 주의 사건 몇 줄"
+        ),
+    ] = None
     run_dir: str
     run_id: RunId
     started_at: Timestamp | None
@@ -6983,6 +7287,12 @@ class ScreensSaveResult(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    adopted: Annotated[
+        list[ScreensAdoptItem] | None,
+        Field(
+            description="UX15: 이 저장 뒤 자동 반영(automation.screens.auto_adopt)한 것·실패한 것"
+        ),
+    ] = None
     also_matches: list[AlsoMatch]
     incomplete: Literal[True] | None = None
     key: str
@@ -6998,6 +7308,12 @@ class ScreensSaveResult(BaseModel):
         list[RelocatedItem] | None,
         Field(
             description="UX12: 이 화면이 더 구체적이고 최근 이동의 입력 직전 프레임에서 맞아, 출발 카드(배경 화면)에 잘못 남은 이동을 이 카드로 옮겼다. 없으면 없다"
+        ),
+    ] = None
+    retargeted: Annotated[
+        list[RetargetedItem] | None,
+        Field(
+            description="UX15 E: 같은 정지 화면에 도착한 최근 이동의 도착을 방금 저장한 더 구체적인 화면으로 고친 것"
         ),
     ] = None
     revision: str
@@ -7868,11 +8184,23 @@ class ExploreStepResult(BaseModel):
         extra="forbid",
     )
     changed: bool
+    explore_session: Annotated[
+        ExploreSession | None,
+        Field(
+            description="UX16 D1: 이 걸음을 기록한 탐색 세션. implicit = 세션 없이 걸어 자동으로 연 세션, opened = 이 걸음에서 열었다. 세션이 없으면 없다"
+        ),
+    ] = None
     frame: Frame
     identify: ScreensIdentifyResult
     input: ControlResult | None
     move: Move | None
     new_screen: bool
+    unknown_screen: Annotated[
+        Literal[True] | None,
+        Field(
+            description="UX16 D2: 판별에 맞는 화면이 없다 (처음 보는 화면 — kb_screen_save로 지도에 남긴다). 맞는 화면이 있으면 없다"
+        ),
+    ] = None
     waited_ms: Annotated[int, Field(ge=0)]
     window: str
     window_changed: Annotated[
@@ -8254,6 +8582,7 @@ class Methods(BaseModel):
     target_preview: Annotated[TargetPreview, Field(alias="target.preview")]
     target_read_text: Annotated[TargetReadText, Field(alias="target.read_text")]
     target_save: Annotated[TargetSave, Field(alias="target.save")]
+    test_account_create: Annotated[TestAccountCreate, Field(alias="test_account.create")]
     unknowns_answer: Annotated[UnknownsAnswer, Field(alias="unknowns.answer")]
     wiki_read: Annotated[WikiRead, Field(alias="wiki.read")]
     wiki_write: Annotated[WikiWrite, Field(alias="wiki.write")]

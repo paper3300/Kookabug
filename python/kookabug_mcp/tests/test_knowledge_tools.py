@@ -22,7 +22,7 @@ pytestmark = [pytest.mark.process, pytest.mark.timeout(600)]
 
 KNOWLEDGE = {
     "kb_knowledge_search", "kb_knowledge_get", "kb_knowledge_apply", "kb_wiki_write",
-    "kb_wiki_read", "kb_question_wait",
+    "kb_wiki_read", "kb_question_wait", "kb_test_account_create",
 }  # fmt: skip
 CASES = {
     "kb_case_list", "kb_case_get", "kb_triage_signals", "kb_case_open", "kb_case_update",
@@ -199,7 +199,9 @@ def test_qa_runner_no_control_no_working(tmp_path: Path, spawned: Spawned) -> No
             )
             assert error["code"] == "basis_denied"
             started = mcp.data("kb_run_start", {"path": PASS_GRAPH, "idempotency_key": "t"})
-            status = mcp.data("kb_run_status", {"run": started["run"], "wait_ms": 30000})
+            status = mcp.data(
+                "kb_run_status", {"run": started["run"], "wait_ms": 30000, "until": "end"}
+            )
             assert status["state"] == "ended", status
             assert mcp.data("kb_case_list", {}) == {"cases": []}
             assert mcp.close() == 0

@@ -20,6 +20,7 @@ RUN_JOB_PREFIX: Final = "Local\\Kookabug.Run."
 
 _JOB_OBJECT_ALL_ACCESS: Final = 0x1F001F
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: Final = 0x2000
+_JOB_OBJECT_LIMIT_BREAKAWAY_OK: Final = 0x0800
 _JobObjectBasicProcessIdList: Final = 3
 _JobObjectExtendedLimitInformation: Final = 9
 
@@ -77,16 +78,26 @@ class Job(k.OwnedHandle):
         self.name = name
 
     @classmethod
-    def create(cls, name: str | None = None, *, kill_on_close: bool = True) -> Self:
-        """새 Job. 같은 이름이 이미 있으면 `FileExistsError` — 남의 Job에 붙지 않는다."""
+    def create(
+        cls, name: str | None = None, *, kill_on_close: bool = True, breakaway_ok: bool = False
+    ) -> Self:
+        """새 Job. 같은 이름이 이미 있으면 `FileExistsError` — 남의 Job에 붙지 않는다.
+        `breakaway_ok`(UX16 E1): `CREATE_BREAKAWAY_FROM_JOB`를 준 자식만 Job 밖으로 띄울 수 있다."""
         ctypes.set_last_error(0)
         handle = k.check_handle(k.CreateJobObjectW(None, name), f"CreateJobObjectW({name})")
         job = cls(handle, name)
         if ctypes.get_last_error() == k.ERROR_ALREADY_EXISTS:
             job.close()
             raise FileExistsError(f"Job이 이미 있다: {name}")
-        if kill_on_close:
-            job._set_kill_on_close()
+        flags = (_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE if kill_on_close else 0) | (
+            _JOB_OBJECT_LIMIT_BREAKAWAY_OK if breakaway_ok else 0
+        )
+        if flags:
+            try:
+                job._set_limits(flags)
+            except BaseException:
+                job.close()
+                raise
         return job
 
     @classmethod
@@ -95,9 +106,9 @@ class Job(k.OwnedHandle):
         handle = k.OpenJobObjectW(_JOB_OBJECT_ALL_ACCESS, False, name)
         return cls(k.check_handle(handle, f"OpenJobObjectW({name})"), name)
 
-    def _set_kill_on_close(self) -> None:
+    def _set_limits(self, flags: int) -> None:
         info = _ExtendedLimit()
-        info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        info.BasicLimitInformation.LimitFlags = flags
         k.check(
             k.SetInformationJobObject(
                 self.handle,

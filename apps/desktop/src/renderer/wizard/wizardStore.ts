@@ -345,6 +345,10 @@ export interface CredentialAsk {
   unknown: string;
   rev: number;
   keys: string[];
+  /** UX13: 있으면 쓰는 선택 키 (비워 두고 등록할 수 있다). 없으면 전부 필수 */
+  optional?: string[];
+  /** UX14: 저장돼 있어도 새 값을 받아야 하는 키 (Agent가 만들었지만 쓸 수 없던 값) */
+  renew?: string[];
   question: string;
 }
 

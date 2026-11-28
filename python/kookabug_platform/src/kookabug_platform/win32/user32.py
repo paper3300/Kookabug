@@ -299,6 +299,8 @@ CallNextHookEx = bind(
 GetLastInputInfo = bind(_dll, "GetLastInputInfo", BOOL, ctypes.POINTER(LASTINPUTINFO))
 GetGUIThreadInfo = bind(_dll, "GetGUIThreadInfo", BOOL, DWORD, ctypes.POINTER(GUITHREADINFO))
 GetKeyboardLayout = bind(_dll, "GetKeyboardLayout", wintypes.HKL, DWORD)
+VkKeyScanExW = bind(_dll, "VkKeyScanExW", ctypes.c_short, wintypes.WCHAR, wintypes.HKL)
+GetKeyState = bind(_dll, "GetKeyState", ctypes.c_short, ctypes.c_int)
 SendMessageTimeoutW = bind(
     _dll,
     "SendMessageTimeoutW",

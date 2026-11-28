@@ -66,6 +66,81 @@ export function cardMeta(card: MapCard, start: string | null): string {
   parts.push(`이동 ${card.counts.moves}`);
   if (card.counts.elements > 0) parts.push(`요소 ${card.counts.elements}`);
   if ((card.explored_adds ?? 0) > 0) parts.push(`탐색 추가 ${card.explored_adds}`);
+  if ((card.branches ?? 0) > 0) parts.push(`도착 여럿 ${card.branches}`);
+  if (card.adopt_error !== undefined) parts.push("지도 반영 못 함");
+  else if ((card.auto ?? []).length > 0) parts.push("자동 반영");
+  return parts.join(" · ");
+}
+
+/** 간선 하나의 이름표 */
+export function edgeText(edge: Pick<MapEdge, "status" | "label">): string {
+  return edge.status === "untried" ? "아직 안 가 봄" : edge.label;
+}
+
+/** 같은 두 카드 사이 이동 묶음 (UX15 D — 선 하나, 이름표 "touch_area 외 1") */
+export interface EdgeGroup {
+  key: string;
+  from: string;
+  to: string;
+  edges: MapEdge[];
+  label: string;
+  status: "tried" | "untried";
+  pending: boolean;
+  wait: boolean;
+  source: Source;
+  /** E: 같은 입력이 다른 도착으로도 간다 — 설명(note) 없는 것이 하나라도 있으면 unexplained */
+  branch: "noted" | "unexplained" | null;
+  /** 반대 방향 선이 있으면 겹치지 않게 휘는 양 (px) */
+  bend: number;
+}
+
+export const EDGE_BEND = 26;
+
+export function edgeKey(from: string, to: string): string {
+  return `${from}→${to}`;
+}
+
+export function edgeGroups(edges: readonly MapEdge[]): EdgeGroup[] {
+  const groups = new Map<string, MapEdge[]>();
+  for (const e of edges) {
+    if (e.to === null) continue;
+    const key = edgeKey(e.from, e.to);
+    const list = groups.get(key);
+    if (list === undefined) groups.set(key, [e]);
+    else list.push(e);
+  }
+  const out: EdgeGroup[] = [];
+  for (const [key, list] of groups) {
+    const first = list[0]!;
+    const to = first.to!;
+    // 가 본 이동을 앞에 (이름표는 가 본 이동 이름)
+    const ordered = [...list.filter((e) => e.status === "tried"), ...list.filter((e) => e.status !== "tried")];
+    const head = edgeText(ordered[0]!);
+    const branches = list.map((e) => e.branch).filter((b) => b !== undefined);
+    out.push({
+      key,
+      from: first.from,
+      to,
+      edges: ordered,
+      label: list.length > 1 ? `${head} 외 ${list.length - 1}` : head,
+      status: list.some((e) => e.status === "tried") ? "tried" : "untried",
+      pending: list.every((e) => e.pending === true),
+      wait: list.every((e) => isWaitEdge(e)),
+      source: edgeSource({ sources: list.flatMap((e) => e.sources) }),
+      branch: branches.includes("unexplained") ? "unexplained" : branches.includes("noted") ? "noted" : null,
+      bend: groups.has(edgeKey(to, first.from)) && first.from !== to ? (first.from < to ? EDGE_BEND : -EDGE_BEND) : 0,
+    });
+  }
+  return out;
+}
+
+/** 이동 목록 한 줄 (속성 탭): 이름표·안 가 봄·합친 점 클릭·도착 여럿·조건 note */
+export function moveLine(edge: MapEdge): string {
+  const parts = [edge.status === "untried" ? `${edge.label} (아직 안 가 봄)` : edge.label];
+  if ((edge.merged ?? 0) > 0) parts.push(`점 클릭 ${edge.merged}개 합침`);
+  if (edge.branch === "unexplained") parts.push("같은 입력이 다른 화면으로도 감 — 조건 없음");
+  else if (edge.branch === "noted") parts.push("조건에 따라 다른 화면");
+  if (edge.note !== undefined && edge.note !== null) parts.push(edge.note);
   return parts.join(" · ");
 }
 
@@ -228,6 +303,8 @@ interface MapState {
   layout: Layout;
   layoutRevision: string | null;
   selected: string | null;
+  /** 고른 이동 묶음 (`edgeKey`, UX15 D) — 카드를 고르면 풀린다 */
+  selectedEdge: string | null;
   sessions: ExploreSession[];
   /** "이 탐색 동안 허용"을 준 탐색 세션 (approval.resolved) */
   allowedSessions: string[];
@@ -242,6 +319,7 @@ const EMPTY: MapState = {
   layout: { positions: {} },
   layoutRevision: null,
   selected: null,
+  selectedEdge: null,
   sessions: [],
   allowedSessions: [],
   promote: null,
@@ -289,8 +367,14 @@ export async function loadSessions(): Promise<void> {
 
 /** 카드를 고른다. 고른 카드 정보는 오른쪽 속성 탭에 그리므로 접혀 있으면 펴고 속성 탭으로 (UX4) */
 export function select(node: string | null): void {
-  useMap.setState({ selected: node });
+  useMap.setState({ selected: node, selectedEdge: null });
   if (node !== null) showProps();
+}
+
+/** 이동 묶음(선)을 고른다: 속성 탭에 두 카드 사이 이동 전부 (UX15 D) */
+export function selectEdge(key: string | null): void {
+  useMap.setState({ selectedEdge: key, selected: null });
+  if (key !== null) showProps();
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;

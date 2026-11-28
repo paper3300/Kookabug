@@ -72,6 +72,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 import logging
@@ -93,6 +94,7 @@ from kookabug_core.canonical import canonical_dumps, loads_strict
 from kookabug_core.engine.debug import ResumeMode
 from kookabug_core.filetx import TxError
 from kookabug_core.knowledge.formats import KnowledgeError
+from kookabug_core.known_games import GAME_IN_USE, KnownGame, owner_label, same_executable
 from kookabug_core.permissions import Decision, Principal, effective_preset
 from kookabug_core.record import follow, read_run, read_run_json
 from kookabug_core.record.index import node_titles
@@ -130,6 +132,7 @@ from kookabug_core.workspace import RunOptions, Workspace, WorkspaceError
 from kookabug_daemon.breakpoints import BreakpointStore
 from kookabug_daemon.documents import WsPath, recheck_path, resolve_path
 from kookabug_daemon.game_window import game_key
+from kookabug_daemon.jobs import agent_id_of
 from kookabug_daemon.launched import GameStopFailed, Launched, LaunchedGames, spawn_game
 from kookabug_daemon.methods.tools import Authorizer
 from kookabug_daemon.protocol import InvalidParams, RequestFailed
@@ -237,6 +240,9 @@ class StartRequest:
     """UX7 D 붙여 실행: 켜져 있는 게임 창을 쓰고 게임 실행·종료 노드를 건너뛴다 (`agent_attach`)."""
     from_node: str | None = None
     """UX7 D: 루트 그래프의 이 노드부터 (붙여 실행)."""
+    keep_game: bool = False
+    """UX16 E1: 실행이 끝나도(pass·fail·error) 이 실행이 띄운 게임을 끄지 않고 부른 주체의 게임으로
+    넘긴다 (`@game`·탐색·붙여 실행이 이어서 쓴다). 그래프의 게임 종료 노드는 그대로 끈다."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,6 +338,9 @@ class _Run:
     """따라 읽은 이벤트로 본 멈춤 (`debug.pause` 뒤 `debug.resume`·`run.end` 전)."""
     settings_digest: str | None = None
     """시작 때 계산한 실효 설정 digest (정체 감지 재료, 메모리에만). 못 구했으면 None."""
+    kept_jobs: dict[int, Any] = field(default_factory=dict[int, Any])
+    """UX16 E1: `game.kept`의 게임 Job (PID → 이름으로 연 Job 핸들). runner가 끝나기 전에 연다 —
+    그래야 runner 핸들이 닫혀도 Job이 남는다."""
 
     @property
     def managed(self) -> bool:
@@ -423,10 +432,19 @@ class RunManager:
         게임을 띄운다 (UX1 T2 E2E — 실제 게임 없이 띄우기 → 창 잡기)."""
         self.launched = LaunchedGames()
         """주체별로 `app.launch`가 띄운 게임 (UX8 B — 같은 주체가 다시 띄우거나 작업이 끝나면
-        끈다)."""
+        끈다. UX13 B1 — 다른 주체·그래프 실행이 같은 게임을 띄워도 끈다)."""
+        self.explore_agents: Callable[[], set[str]] | None = None
+        """탐색 세션이 열린 Agent ID들 (UX13 B1 — 그 Agent가 띄운 게임은 쓰는 중으로 본다)."""
+        self.game_ref: Callable[[str], Any] | None = None
+        """주체 키 → 그 주체의 `@game` 게임(자기 기억, 없으면 사람 게임 대체 — `GameMemory.ref_of`,
+        UX13 B1)."""
         self.attach_window: Callable[[Principal], tuple[Any, str]] | None = None
         """붙여 실행(UX7 D)의 게임 창: **요청 주체가** 기억한 게임 (`GameMemory.resolve` —
         (바인딩, 지금 제목), 없으면 `window_not_found`. 다른 주체의 기억은 쓰지 않는다)."""
+        self.keep_hook: Callable[[Principal, int], None] | None = None
+        """UX16 E1: `keep_game` 실행이 남긴 게임 PID를 그 주체의 `@game`으로 기억한다."""
+        self.remembered_pids: Callable[[], set[int]] | None = None
+        """UX16 F1: `@game`으로 기억한 모든 게임 PID (낯선 같은 게임 판단에서 뺀다)."""
 
     # ---------------------------------------------------------------- 검증 세션 (M8 R7)
 
@@ -722,6 +740,7 @@ class RunManager:
                 "basis": request.basis,
                 "attach": request.attach,
                 "from_node": request.from_node,
+                "keep_game": request.keep_game,
             }
         )
         if request.from_node is not None and not request.attach:
@@ -953,7 +972,7 @@ class RunManager:
                     raise RequestFailed(
                         "job_active", f"작업 {busy}이(가) 도는 중이라 게임을 새로 띄우지 않는다"
                     )
-            return self._launch_locked(profile, key, reuse)
+            return self._launch_locked(profile, key, reuse, principal)
 
     def stop_launched(self, key: str) -> int | None:
         """그 주체(`job:<작업>`·`agent:<id>`)가 `app.launch`로 띄운 게임을 끝낸다 (UX8 B)."""
@@ -969,8 +988,112 @@ class RunManager:
                 "launch_failed", f"{exc} — {what} (사람이 끈 뒤 다시 시도)"
             ) from exc
 
+    def _using_game(self, key: str) -> bool:
+        """그 주체가 지금 게임을 쓰는 중인가: 진행 중인 작업, 탐색 세션이 열린 Agent."""
+        kind, _, name = key.partition(":")
+        if kind == "job":
+            return self.job_busy is not None and self.job_busy() == name
+        if kind == "agent":
+            return self.explore_agents is not None and name in self.explore_agents()
+        return False
+
+    def _active_keys(self) -> set[str]:
+        """지금 게임을 쓸 수 있는 주체 키: 진행 중인 작업, 탐색 세션이 열린 Agent."""
+        keys: set[str] = set()
+        busy = None if self.job_busy is None else self.job_busy()
+        if busy is not None:
+            keys.add(f"job:{busy}")
+        if self.explore_agents is not None:
+            keys |= {f"agent:{a}" for a in self.explore_agents()}
+        return keys
+
+    def _in_use(self, owner: str, game: Launched, principal: Principal | None) -> bool:
+        """그 게임을 다른 작업·탐색이 지금 쓰는가 (UX13 B1): 띄운 주체, 또는 지금 작업·탐색 중인
+        주체의 `@game`이 그 게임의 프로세스(런처형이면 게임 Job 안 프로세스 전부)인 경우 — 자기
+        기억이 없어 사람 게임을 대체로 쓰는 작업·탐색도 든다(UX13·14 검수 1 High). 요청 주체는
+        빼고, 사람은 쓰는 중으로 보지 않는다."""
+        mine: set[str] = set()
+        if principal is not None and principal.kind == "agent":
+            # 작업 Agent의 탐색 세션은 Agent ID로 열린다 — 그것도 자기 자신이다
+            mine = {f"agent:{principal.id}", *filter(None, [game_key(principal)])}
+            if principal.job is not None:
+                # 작업을 대신 도는 실행(자동 채택 검증 — 주체 ID가 작업 Agent가 아님)도 그 작업
+                # Agent의 탐색은 자기 것이다 (UX13·14 검수 2 Mid)
+                mine.add(f"agent:{agent_id_of(principal.job)}")
+        users = {owner}
+        if self.game_ref is not None:
+            pids = self.launched.pids(game)
+            for key in self._active_keys():
+                ref = self.game_ref(key)
+                if ref is not None and int(ref.pid) in pids:
+                    users.add(key)
+        return any(key not in mine and self._using_game(key) for key in users)
+
+    def known_games(self, principal: Principal | None) -> tuple[KnownGame, ...]:
+        """실행 사양에 실을 기억한 게임 (UX13 B1 — runner가 같은 실행 파일을 띄우기 직전에 끝낸다).
+        가짜 게임·실행 파일을 모르는 게임은 뺀다."""
+        out: list[KnownGame] = []
+        for owner, game in self.launched.items():
+            if game.fake or not game.executable:
+                continue
+            if game.job_name is None and game.created is None:
+                continue  # 끌 방법이 없다
+            out.append(
+                KnownGame(
+                    owner,
+                    game.pid,
+                    "" if game.created is None else str(game.created),
+                    game.executable,
+                    game.job_name,
+                    self._in_use(owner, game, principal),
+                )
+            )
+        return tuple(out)
+
+    def _stop_same(
+        self, key: str | None, executable: str, principal: Principal | None
+    ) -> list[tuple[str, int]]:
+        """다른 주체가 띄운 같은 실행 파일의 게임 (UX13 B1 — 같은 게임은 하나만). 쓰는 중인 게임이
+        살아 있으면 아무것도 끄지 않고 `game_in_use`. 끈 것 (주체 키, PID). 잠금 안에서."""
+        same = [
+            (owner, game)
+            for owner, game in self.launched.items()
+            if same_executable(game.executable, executable) or owner == key
+        ]
+        agent = principal is not None and principal.kind == "agent"
+        # 자기 이전 게임도 다른 작업이 `@game`으로 쓰는 중이면 끄지 않는다
+        for owner, game in same:
+            if not self.launched.alive(game):
+                continue
+            if agent and owner == HUMAN_GAME and owner != key:
+                # Agent는 사람 게임을 끄지 않는다 (재사용 기억이 없을 때 — 생성 시각을 못 읽음)
+                raise RequestFailed(
+                    GAME_IN_USE,
+                    f"사람이 앱에서 띄운 같은 게임 PID {game.pid}이 떠 있다 — Agent는 사람 게임을 "
+                    '끄지 않는다. window "@game"으로 그 게임을 쓰거나 사람이 끈 뒤 다시 띄운다',
+                )
+            if self._in_use(owner, game, principal):
+                raise RequestFailed(
+                    GAME_IN_USE,
+                    f"같은 게임 PID {game.pid}({owner_label(owner)})을 다른 작업·탐색이 쓰는 "
+                    "중이라 새로 띄우지 않았다 — 그 작업·탐색이 끝난 뒤 다시 한다",
+                )
+        stopped: list[tuple[str, int]] = []
+        for owner, _ in same:
+            if owner == key:
+                continue  # 자기 이전 게임은 호출자가 끝낸다 (UX8 B)
+            pid = self._stop_own(owner, "새 게임을 띄우지 않았다")
+            if pid is not None:
+                log.info("이전 게임 PID %d(%s)을 끄고 새로 띄운다", pid, owner_label(owner))
+                stopped.append((owner, pid))
+        return stopped
+
     def _launch_locked(
-        self, profile: str | None, key: str | None, reuse: Callable[[], Any] | None = None
+        self,
+        profile: str | None,
+        key: str | None,
+        reuse: Callable[[], Any] | None = None,
+        principal: Principal | None = None,
     ) -> tuple[int, int | None, Any]:
         with self._lock:
             if self._verify_holds > 0:
@@ -998,14 +1121,20 @@ class RunManager:
             if problems:
                 raise RequestFailed("launch_failed", problems[0].message)
             command = _launch_command(workspace, options)
-            # 같은 주체가 전에 띄운 게임: 새로 띄우기 전에 끝낸다 (UX8 B — 같은 게임 여럿 방지)
+            # 다른 주체가 띄운 같은 게임(UX13 B1 — 쓰는 중이면 game_in_use, 아무것도 끄지 않음),
+            # 같은 주체가 전에 띄운 게임(UX8 B): 새로 띄우기 전에 끝낸다 — 같은 게임은 하나만
+            others = self._stop_same(key, command.argv[0], principal)
             replaced = self._stop_own(key, "새 게임을 띄우지 않았다")
+            if replaced is None and others:
+                replaced = others[0][1]
             if self.fake_launch is not None:
                 pid = self.fake_launch(command.argv, command.cwd)
                 log.info("가짜 게임을 띄웠다: PID %d", pid)
                 self._input_epoch += 1
                 if key is not None:
-                    self.launched.put(key, Launched(pid, None, fake=True))
+                    self.launched.put(
+                        key, Launched(pid, None, fake=True, executable=command.argv[0])
+                    )
                 return pid, replaced, None
 
             try:
@@ -1143,6 +1272,12 @@ class RunManager:
                     overlay=dict(overlay),
                     basis=dict(basis),
                     job=job,
+                    # 채택을 요청한 작업의 게임은 그 작업의 것으로 본다 (쓰는 중 아님)
+                    games=self.known_games(
+                        principal
+                        if job is None
+                        else Principal("agent", principal.id, attended=False, job=job)
+                    ),
                 )
                 handle = self._start_decided(principal, decision, graph, options)
             except BaseException:
@@ -1220,6 +1355,10 @@ class RunManager:
                 overlay=frozen.overlay or None,
                 basis=frozen.record,
                 job=request.principal.job,
+                # 같은 게임은 하나만 (UX13 B1): 붙여 실행은 띄우지 않으므로 싣지 않는다
+                games=() if attach is not None else self.known_games(request.principal),
+                # 테스트 뒤 게임 유지 (UX16 E1): 붙여 실행은 띄우지 않으므로 해당 없음
+                keep_game=request.keep_game and attach is None,
             ),
             approved=request.approved,
         )
@@ -1263,11 +1402,121 @@ class RunManager:
             run.outcome = run.handle.wait()
         except Exception:
             log.exception("실행 %s 마무리를 기다리다 실패했다", run.run_id)
+        if run.request is not None and run.request.keep_game:
+            # 끝났다고 알리기(done) 전에 넘긴다 — 결과를 받은 주체가 바로 @game으로 이어 쓴다
+            try:
+                self._take_kept(run)
+            except Exception:
+                log.exception("실행 %s가 남긴 게임을 넘기지 못했다", run.run_id)
         with self._lock:
             if self._active == run.run_id:
                 self._active = None
         run.done.set()
         log.info("실행 %s 끝", run.run_id)
+
+    def _take_kept(self, run: _Run) -> None:
+        """UX16 E1: `keep_game` 실행이 남긴 게임(`game.kept` 중 살아 있는 마지막)을 부른 주체의
+        게임으로 넘긴다 — 띄운 게임 기억(`launched`, 같은 게임 하나만 규칙의 대상)과 `@game` 기억.
+        넘기지 않는 나머지 게임(그 실행이 게임 실행 노드를 두 번 지나 띄운 앞 게임 등)은 끈다 —
+        `keep_game` 없이 돌린 실행과 같은 결과 (UX16 검수 1 Mid: 아무도 기억하지 않는 고아가 남지
+        않게). 게임 Job이 있으면 Job으로, 없으면 PID + 생성 시각이 같을 때만."""
+        from kookabug_core.win import identify, is_alive
+
+        request = run.request
+        assert request is not None
+        principal = request.principal
+        key = game_key(principal)
+        if key is None and principal.kind != "agent":
+            key = HUMAN_GAME
+        events = [e for e in _read_after(run.folder, 0) if e.get("event") == "game.kept"]
+        chosen: dict[str, Any] | None = None
+        for event in reversed(events):
+            pid, created = event.get("pid"), str(event.get("created", ""))
+            ident = identify(pid) if isinstance(pid, int) else None
+            same = ident is not None and (not created.isdigit() or ident.created == int(created))
+            if same and ident is not None and is_alive(ident):
+                chosen = event
+                break
+        if key is None:
+            chosen = None  # 넘길 주체가 없다 — 남긴 게임은 모두 끈다
+        for event in events:
+            pid = event.get("pid")
+            if not isinstance(pid, int) or (chosen is not None and pid == chosen["pid"]):
+                continue
+            self._stop_kept(run, event)
+        for pid, job in list(run.kept_jobs.items()):
+            if chosen is None or pid != chosen["pid"]:
+                with contextlib.suppress(OSError):
+                    job.close()
+                del run.kept_jobs[pid]
+        if chosen is None or key is None:
+            return  # 남은 게임이 없다 (게임 종료 노드가 껐다 등)
+        pid = int(chosen["pid"])
+        job = run.kept_jobs.pop(pid, None)
+        if job is None and isinstance(chosen.get("job"), str):
+            job = _open_job(chosen["job"])
+        created = str(chosen.get("created", ""))
+        game = Launched(
+            pid,
+            int(created) if created.isdigit() else None,
+            job=job,
+            executable=str(chosen.get("executable", "")),
+        )
+        self.launched.put(key, game)
+        hook = self.keep_hook
+        if hook is not None:
+            hook(principal, pid)
+        log.info(
+            "실행 %s가 띄운 게임 PID %d을 끄지 않고 %s의 게임으로 넘겼다%s",
+            run.run_id,
+            pid,
+            owner_label(key),
+            "" if job is not None else " (게임 Job 없음 — 그 프로세스 하나만 기억)",
+        )
+
+    def _stop_kept(self, run: _Run, event: Mapping[str, Any]) -> None:
+        """넘기지 않는 `game.kept` 게임 하나를 끈다 (Job이 있으면 Job, 없으면 PID + 생성 시각)."""
+        pid = int(event["pid"])
+        created = str(event.get("created", ""))
+        job = run.kept_jobs.pop(pid, None)
+        if job is None and isinstance(event.get("job"), str):
+            job = _open_job(event["job"])
+        game = Launched(
+            pid,
+            int(created) if created.isdigit() else None,
+            job=job,
+            executable=str(event.get("executable", "")),
+        )
+        try:
+            if self.launched.end(game):
+                log.info(
+                    "실행 %s가 앞서 띄운 게임 PID %d을 껐다 (넘기는 것은 마지막 하나)",
+                    run.run_id,
+                    pid,
+                )
+        except Exception:
+            log.warning("실행 %s가 띄운 게임 PID %d를 끄지 못했다", run.run_id, pid, exc_info=True)
+
+    def foreign_games(self, profile: str | None = None) -> list[int]:
+        """UX16 F1: 게임 설정의 실행 파일로 떠 있지만 Kookabug이 기억하지 않는 프로세스 (다른
+        작업·사람이 띄움). 끄지 않는다 — 시작 결과에 알리기만. 못 보면 빈 목록."""
+        try:
+            command = _launch_command(_open_workspace(self.root), RunOptions(profile=profile))
+        except Exception:
+            return []
+        try:
+            from kookabug_core.win.procscan import same_executable_pids
+
+            found = same_executable_pids(command.argv[0])
+        except Exception:
+            return []
+        known: set[int] = set()
+        for _, game in self.launched.items():
+            known |= self.launched.pids(game)
+        refs = self.remembered_pids
+        if refs is not None:
+            known |= refs()
+        return sorted(pid for pid in found if pid not in known)
 
     # ---------------------------------------------------------------- 따라 읽기
 
@@ -1312,6 +1561,8 @@ class RunManager:
                         run.paused = True
                     elif kind in ("debug.resume", "run.end"):
                         run.paused = False
+                    elif kind == "game.kept" and run.managed:
+                        _open_kept_job(run, event)
                     for sub in list(run.subs):
                         with sub.lock:
                             if sub.done:
@@ -1655,6 +1906,17 @@ class RunManager:
             raise RequestFailed("run_not_found", f"실행 {run_id}이(가) 없다", run_id=run_id)
         return {**summary, "calls": snapshot_calls(folder)}
 
+    def recent_events(self, run_id: str) -> list[dict[str, Any]]:
+        """진행 요약(UX16 A1)에 쓸 이벤트: 따라 읽는 실행이면 메모리 꼬리(최근 2,000개), 아니면
+        파일에 지금 있는 것."""
+        with self._lock:
+            run = self._runs.get(run_id)
+        if run is not None:
+            with run.lock:
+                return list(run.tail)
+        folder = self._find_folder(run_id)
+        return [] if folder is None else _read_after(folder, 0)
+
     def list_runs(
         self,
         limit: int | None = None,
@@ -1913,6 +2175,30 @@ def _badges(
         # 배지 "에이전트 제어" (M5 U4)·"붙여 실행" (UX7 D — 채택·사건 근거가 아니다)
         out["source"] = data["source"]
     return out
+
+
+def _open_job(name: str) -> Any:
+    """이름 있는 게임 Job을 연다 (없거나 못 열면 None)."""
+    try:
+        from kookabug_core.known_games import GAME_JOB_PREFIX
+        from kookabug_core.win.job import Job
+
+        if not name.startswith(GAME_JOB_PREFIX):
+            return None  # 게임 Job만 (다른 Job 이름은 열지 않는다)
+        return Job.open(name)
+    except Exception:
+        return None
+
+
+def _open_kept_job(run: _Run, event: Mapping[str, Any]) -> None:
+    """UX16 E1: `game.kept`의 게임 Job을 runner가 끝나기 전에 연다 (따라 읽기 스레드, 실행 잠금 안
+    — 짧은 호출)."""
+    pid, name = event.get("pid"), event.get("job")
+    if not isinstance(pid, int) or not isinstance(name, str) or pid in run.kept_jobs:
+        return
+    job = _open_job(name)
+    if job is not None:
+        run.kept_jobs[pid] = job
 
 
 def _iso_ms(t: str) -> int:

@@ -14,6 +14,7 @@ from kookabug_sdk import Context, Exit, Input, Result, Secret, node
 from kookabug_sdk.types import Match, Point, Target
 
 Button = Literal["left", "right", "middle", "x1", "x2"]
+TypeMethod = Literal["unicode", "keys"]
 
 # ctrl+a로 칸 전체를 고른 뒤 지운다. 전체 선택을 모르는 칸은 끝 글자 하나만 지워진다
 CLEAR_KEYS: Final = ("ctrl+a", "backspace")
@@ -104,11 +105,19 @@ def key(ctx: Context, keys: str, hold_ms: Annotated[int, Input(minimum=0)] = 0) 
     effects={"capture", "input"},
 )
 def type_text(
-    ctx: Context, text: str | Secret, target: Target | None = None, clear: bool = False
+    ctx: Context,
+    text: str | Secret,
+    target: Target | None = None,
+    clear: bool = False,
+    method: TypeMethod = "unicode",
 ) -> Result:
     """글자를 입력한다. `target`을 주면 지금 화면에서 그 칸을 찾아 먼저 클릭한다(없으면 `error` —
     칸이 보일 때까지는 대기 노드로 기다린다). `clear`면 입력 전에 칸을 비운다(`ctrl+a` →
-    `backspace`, 재시도 때 덧붙여 입력하지 않게). 비밀값은 기록에 남기지 않는다."""
+    `backspace`, 재시도 때 덧붙여 입력하지 않게). 비밀값은 기록에 남기지 않는다.
+
+    `method`: `unicode`(기본)는 글자를 그대로 보낸다. 게임 콘솔처럼 글자가 칸에 안 나타나면
+    `keys` — 글자마다 지금 자판의 키를 누르고 뗀다(필요하면 shift). 자판에 없는 글자가 있으면
+    아무것도 보내지 않고 `key_unknown`. 한국어 입력기가 켜진 창에서는 한글로 바뀔 수 있다."""
     if target is not None:
         found = ctx.vision.find(ctx.capture(), target)
         if found is None:
@@ -117,5 +126,8 @@ def type_text(
     if clear:
         for name in CLEAR_KEYS:
             ctx.input.key(name)
-    ctx.input.type_text(text)
+    if method == "unicode":
+        ctx.input.type_text(text)
+    else:
+        ctx.input.type_text(text, method=method)
     return Result.ok("done")

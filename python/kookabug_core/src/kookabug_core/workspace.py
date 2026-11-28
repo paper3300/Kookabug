@@ -43,6 +43,7 @@ __all__ = [
     "agents_md_section",
     "default_secrets",
     "ensure_workspace_id",
+    "refresh_agents_md",
     "secret_env_name",
     "workspace_id",
     "write_agents_md",
@@ -60,8 +61,11 @@ RETENTION_DEFAULTS: Final[Mapping[str, int]] = {
 AUTOMATION_DEFAULTS: Final[Mapping[str, Any]] = {
     "auto_repair": {"enabled": True, "scope": ["tests/"], "profiles": None, "max_adoptions": 20},
     "budget": {"minutes": 60, "runs": 30},
+    "test_accounts": {"self_create": True},
+    "screens": {"auto_adopt": True},
 }
-"""자동화 정책 기본값 (M8 계획 3.4 — 키가 없을 때). 기본 금지 동작은 없다."""
+"""자동화 정책 기본값 (M8 계획 3.4 — 키가 없을 때). 기본 금지 동작은 없다. `screens.auto_adopt`
+(UX15): 탐색 세션이 저장한 화면을 바로 확정 지도에 반영한다."""
 PLAYBOOKS_FORMAT: Final = "kookabug.playbooks/0"
 """제품 플레이북 판 (M8 계획 3.1·3.10). `AGENTS.md` 관리 구간에 적는다."""
 
@@ -226,12 +230,16 @@ class Workspace:
         raw = cast(dict[str, Any], raw) if isinstance(raw, dict) else {}
         repair = cast(dict[str, Any], raw.get("auto_repair") or {})
         budget = cast(dict[str, Any], raw.get("budget") or {})
+        accounts = cast(dict[str, Any], raw.get("test_accounts") or {})
+        screens = cast(dict[str, Any], raw.get("screens") or {})
         defaults = AUTOMATION_DEFAULTS
         return {
             "format": "kookabug.automation/0",
             "auto_repair": {**cast(dict[str, Any], defaults["auto_repair"]), **repair},
             "forbidden": list(raw.get("forbidden") or []),
             "budget": {**cast(dict[str, Any], defaults["budget"]), **budget},
+            "test_accounts": {**cast(dict[str, Any], defaults["test_accounts"]), **accounts},
+            "screens": {**cast(dict[str, Any], defaults["screens"]), **screens},
         }
 
     def cheats_policy(self) -> dict[str, Any]:
@@ -450,9 +458,20 @@ AGENTS_SECTION: Final = """\
   (스크린샷)·`kb_run_compare`(지난 성공과 비교)
 - 비밀값(비밀번호·토큰)을 파일·그래프에 쓰지 않는다. 그래프에서는 `{"$secret": "키"}`로 가리킨다
 - 플러그인 설치·제거·준비와 개발 모듈(`--plugin-module`) 실행은 사람만 한다 (에이전트 도구 없음)
-- 게임 화면 탐색은 `kb_explore_start` → 캡처 → `kb_screen_identify` → 처음이면 `kb_screen_save` →
-  입력 → 반복 → `kb_explore_end`. 결과는 `screens/_explored/`에 쌓이고 사람이 확인해 옮긴다.
-  되돌릴 수 없는 동작은 누르지 말고 `untried`로 남긴다. 비밀값 칸은 클릭한 뒤 입력한다
+- 작업을 시작하면 `kb_knowledge_search`로 관련 지식·위키(`wiki/`)를 먼저 찾는다(`kb_project_info`의
+  위키 목록도 본다). 치트·조작 방법을 새로 알아내면 위키에 쓰고, 치트는 지식 항목(치트)으로도
+  더한다(채택은 사람)
+- 실행을 시작했으면 할 다른 일이 없을 때 `kb_run_status` `wait_ms=600000` 한 번으로 기다린다
+  (끝나거나 주의 사건이면 돌아온다). `kb_run_events` 폴링·`kb_screen_capture`로 진행을 지켜보지
+  않는다(실패 분석 때만). 테스트를 준비 단계로 쓰고 이어서 조작하면 `kb_run_start`
+  `keep_game: true` — 다시 띄우고 재로그인하면 게임 서버에 남은 세션 때문에 다른 화면이 나올 수
+  있다. `keep_game` 없이 돌린 실행의 게임은 끝나면 꺼진다(그때만 `kb_app_launch`로 다시 띄운다)
+- 게임 조작은 대화 작업에서도 `kb_explore_step`으로 한다(탐색 세션이 없으면 자동 기록 세션이 열려
+  화면 지도에 남는다). 처음 보는 화면(`new_screen`·`unknown_screen`)은 `kb_screen_save`로 저장한다 —
+  지도에 바로 반영된다. 되돌릴 수 없는 동작은 누르지 말고 `untried`로 남긴다. 비밀값 칸은 클릭한 뒤
+  입력한다. 글자 입력이 화면에 안 나타나면(게임 콘솔 등) `method: keys`
+- 같은 게임 실행 파일의 다른 프로세스 경고(`foreign_game_pids`·`foreign_game_process`)는 다른 작업·
+  사람이 띄운 바깥 원인일 수 있다 — 끄지 않고 보고에 적는다
 - 지식(`knowledge/`)은 `kb_knowledge_apply` 연산(add·revise·supersede·mark_conflicted·
   attach_evidence·set_status)으로만 바꾼다. 근거는 원본·증거 묶음·실행이다(위키·주장은 근거가
   아니다). 사람 근거·치트 채택·미지수 답은 사람만 쓴다. 산문은 `kb_wiki_write`(`wiki/`)로 쓴다
@@ -502,6 +521,48 @@ def write_agents_md(root: Path, section: str = AGENTS_SECTION) -> None:
         if new == text:
             return
     write_atomic(path, new.encode("utf-8"))
+
+
+type AgentsRefresh = Literal["written", "same", "missing", "no_markers", "broken", "unreadable"]
+
+
+def refresh_agents_md(root: Path, section: str = AGENTS_SECTION) -> AgentsRefresh:
+    """워크스페이스를 열 때 (UX16 2라운드): 이미 있는 `AGENTS.md`의 **관리 구간만** 지금
+    `section`으로 다시 쓴다. 구간 밖은 한 글자도 바꾸지 않는다(줄바꿈·BOM 포함). 파일이 없으면
+    만들지 않고(`missing`), 표시가 없거나(`no_markers`) 깨져 있으면(시작·끝 표시가 하나씩이 아니거나
+    끝이 시작보다 앞 — `broken`) 손대지 않는다. 내용이 같으면 쓰지 않는다(`same` — 수정 시각
+    그대로). 같은 폴더 임시 파일 → `os.replace`."""
+    from kookabug_core.documents import write_atomic
+
+    path = root / AGENTS_FILE
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "unreadable"
+    bom = raw.startswith(_BOM)
+    try:
+        text = raw[3 if bom else 0 :].decode("utf-8")
+    except UnicodeDecodeError:
+        return "unreadable"
+    begins, ends = text.count(AGENTS_BEGIN), text.count(AGENTS_END)
+    if begins == 0 and ends == 0:
+        return "no_markers"
+    begin, end = text.find(AGENTS_BEGIN), text.find(AGENTS_END)
+    if begins != 1 or ends != 1 or end < begin + len(AGENTS_BEGIN):
+        return "broken"
+    # 줄바꿈은 파일이 쓰던 대로 (CRLF 파일이면 구간도 CRLF)
+    newline = "\r\n" if "\r\n" in text else "\n"
+    body = section.strip("\n").replace("\n", newline)
+    new = f"{text[:begin]}{AGENTS_BEGIN}{newline}{body}{newline}{text[end:]}"
+    if new == text:
+        return "same"
+    write_atomic(path, (_BOM if bom else b"") + new.encode("utf-8"))
+    return "written"
+
+
+_BOM: Final = b"\xef\xbb\xbf"
 
 
 def default_secrets(workspace: Workspace | None = None) -> SecretProvider:

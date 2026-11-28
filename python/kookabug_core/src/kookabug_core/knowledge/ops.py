@@ -119,6 +119,45 @@ def _build_key(v: str) -> tuple[int, int | str]:
     return (0, int(v)) if v.isdigit() else (1, v)
 
 
+QUESTION_SHAPE: Final = (
+    "human_only", "kind", "secret_keys", "optional_keys", "renew_keys",
+)  # fmt: skip
+"""질문 규칙이 있는 작업이 revise로 바꿀 수 없는 미지수 칸 (질문 여부·종류·계정 키)."""
+
+
+def check_credential(item: Mapping[str, Any], where: str) -> None:
+    """계정 질문(credential 미지수) 형식 — add와 revise 뒤에 같은 검사. 키 이름 제안이 있고 늘
+    사람 질문이다. 선택 키(UX13 `optional_keys`)·새 값 키(`renew_keys`)는 `secret_keys` 안의 키,
+    필수 키가 하나는 있어야 한다. 두 칸은 credential에만."""
+    if item.get("kind") != "credential":
+        for name in ("optional_keys", "renew_keys"):
+            if item.get(name):
+                raise KnowledgeError("format", f"{where}: {name}는 credential 미지수에만 쓴다")
+        return
+    if not item.get("secret_keys"):
+        raise KnowledgeError(
+            "format", f"{where}: credential 미지수에는 secret_keys(키 이름)가 필요하다"
+        )
+    if item.get("human_only") is not True:
+        raise KnowledgeError("format", f"{where}: credential 미지수는 human_only: true다")
+    keys = set(item.get("secret_keys") or [])
+    optional = set(item.get("optional_keys") or [])
+    for name in ("optional_keys", "renew_keys"):
+        if not set(item.get(name) or []) <= keys:
+            raise KnowledgeError("format", f"{where}: {name}는 secret_keys 안의 키여야 한다")
+    if optional and optional >= keys:
+        raise KnowledgeError(
+            "format", f"{where}: 필수 키가 하나는 있어야 한다 (전부 optional_keys)"
+        )
+    both = sorted(optional & set(item.get("renew_keys") or []))
+    if both:
+        # 새 값 키는 필수로만 — 선택이면 비워 둔 채 등록되어 쓸 수 없는 값이 남는다 (검수 2 Low)
+        raise KnowledgeError(
+            "format",
+            f"{where}: renew_keys는 필수 키로만 쓴다 (optional_keys에도 있음: {', '.join(both)})",
+        )
+
+
 def scopes_overlap(a: Mapping[str, Any] | None, b: Mapping[str, Any] | None) -> bool:
     """적용 범위가 겹치나 (빠짐·null은 제한 없음)."""
     a, b = a or {}, b or {}
@@ -525,16 +564,7 @@ class _Engine:
         elif kind == "unknowns":
             if item.get("answer") not in (None,) or item.get("state") == "answered":
                 raise KnowledgeError("answer_reserved", f"{where}: 미지수 답은 사람만 단다")
-            if item.get("kind") == "credential":
-                # 테스트 계정: 사람이 비밀값으로 등록한다 — 키 이름 제안이 있고 늘 사람 질문이다
-                if not item.get("secret_keys"):
-                    raise KnowledgeError(
-                        "format", f"{where}: credential 미지수에는 secret_keys(키 이름)가 필요하다"
-                    )
-                if item.get("human_only") is not True:
-                    raise KnowledgeError(
-                        "format", f"{where}: credential 미지수는 human_only: true다"
-                    )
+            check_credential(item, where)
             if item.get("human_only") is True:
                 self.check_question(str(item.get("kind") or "question"), where)
             item.setdefault("id", new_id("u"))
@@ -605,7 +635,7 @@ class _Engine:
             if (
                 kind == "unknowns"
                 and self.questions is not None
-                and any(k in changes for k in ("human_only", "kind", "secret_keys"))
+                and any(k in changes for k in QUESTION_SHAPE)
             ):
                 # 질문 규칙이 있는 작업은 있던 미지수를 사람 질문으로 바꿔 규칙을 넘지 못한다
                 raise KnowledgeError(
@@ -614,6 +644,9 @@ class _Engine:
             if kind == "claims" and "superseded_by" in changes:
                 raise KnowledgeError("format", f"{where}: superseded_by는 supersede 연산으로만")
             new.update(copy.deepcopy(changes))
+            if kind == "unknowns":
+                # revise 뒤에도 add와 같은 계정 질문 형식 (UX13·14 검수 1 Mid — 선택 키 우회)
+                check_credential(new, where)
             if "basis" in changes:
                 new["basis"] = self.basis(changes.get("basis"), current.get("basis"))
             if kind == "cheats":

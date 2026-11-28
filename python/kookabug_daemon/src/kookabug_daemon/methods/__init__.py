@@ -235,6 +235,7 @@ class MethodSpec:
 def registry() -> dict[str, MethodSpec]:
     """이 daemon이 처리하는 메서드. 계약에 있지만 여기 없는 메서드는 `method_not_found`다."""
     from kookabug_daemon.methods import (
+        accounts,
         adopt,
         agent,
         agents,
@@ -272,6 +273,7 @@ def registry() -> dict[str, MethodSpec]:
         **cases.METHODS,
         **jobs.METHODS,
         **knowledge.METHODS,
+        **accounts.METHODS,
         **sources.METHODS,
         **proposals.METHODS,
         **working.METHODS,

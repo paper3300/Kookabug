@@ -99,13 +99,15 @@ def make_fake_game(
     screens: bool = True,
     scenario: str = "game",
     variant: str | None = None,
+    auto_adopt: bool = False,
 ) -> FakeGame:
     """예제 워크스페이스 사본 + 가짜 게임 사양. `scenario_patch(dict)`로 장면 표를 고칠 수 있다.
     `screens=False`면 확정 화면 지도(`screens/`)를 지운다 — 처음부터 탐색하는 검사용.
 
     `scenario="shop"`이면 예제 상점(M8 3.16, `frames/shop/`) 장면 표를 쓰고, `variant`
-    (`moved`·`missing`)를 주면 이미 떠 있는 상점과 새로 띄우는 상점이 모두 그 갈래다."""
-    root = copy_sample_workspace(tmp_path / "ws")
+    (`moved`·`missing`)를 주면 이미 떠 있는 상점과 새로 띄우는 상점이 모두 그 갈래다.
+    `auto_adopt`는 화면 자동 반영 정책 (UX15, 사본 기본 끔 — `copy_sample_workspace`)."""
+    root = copy_sample_workspace(tmp_path / "ws", auto_adopt=auto_adopt)
     if not screens:
         shutil.rmtree(root / "screens", ignore_errors=True)
     frames = tmp_path / "frames"

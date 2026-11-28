@@ -32,6 +32,13 @@ def candidate_target(root: Path, key: str, n: int = 1, data: bytes = PNG) -> str
 
 def make_explored_workspace(root: Path) -> Path:
     make_workspace(root)
+    # 사람 승격 흐름 검사 — 화면 자동 반영(UX15, 제품 기본 켬)은 끈다
+    config = json.loads((root / "kookabug.json").read_text(encoding="utf-8"))
+    config["automation"] = {
+        "format": "kookabug.automation/0",
+        "screens": {"auto_adopt": False},
+    }
+    (root / "kookabug.json").write_text(json.dumps(config), encoding="utf-8")
     write_target(root, "targets/lobby/title.target.json")
     write_json(
         root,

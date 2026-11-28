@@ -49,6 +49,7 @@ __all__ = [
     "CACHE_FORMAT",
     "LOOP_TYPES",
     "MAX_PAGE",
+    "ExitWiring",
     "RunIndex",
     "RunState",
     "StepRow",
@@ -131,6 +132,33 @@ def _read_nodes(path: Path) -> dict[str, Any] | None:
         return None
     nodes = data.get("nodes") if isinstance(data, dict) else None
     return cast(dict[str, Any], nodes) if isinstance(nodes, dict) else None
+
+
+class ExitWiring:
+    """호출 경로의 노드가 그 출구에 다음 노드를 이었나 (스냅샷에서, UX16 — 처리된 fail 갈래).
+    스냅샷을 한 번만 읽어 여러 번 묻는다."""
+
+    def __init__(self, folder: Path, graph: str) -> None:
+        self._snapshot = _Snapshot(folder)
+        self._graph = graph
+
+    def wired(self, path: Iterable[str], exit_: str | None) -> bool | None:
+        """이었으면 True, 잇지 않았으면 False, 스냅샷에 그 노드가 없으면 None."""
+        current: str | None = self._graph
+        found: Mapping[str, Any] | None = None
+        ids = list(path)
+        for i, node_id in enumerate(ids):
+            found = self._snapshot.node(current, node_id)
+            if found is None:
+                return None
+            if i < len(ids) - 1:
+                current = self._snapshot.callee(current, node_id)
+        if found is None:
+            return None
+        nxt = found.get("next")
+        if exit_ is None or not isinstance(nxt, dict):
+            return False
+        return isinstance(nxt.get(exit_), str) and bool(nxt.get(exit_))
 
 
 def node_titles(folder: Path, graph: str, path: Iterable[str]) -> list[str]:

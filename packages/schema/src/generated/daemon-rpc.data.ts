@@ -448,13 +448,21 @@ export const daemonRpcSchema: unknown = {
     "AppLaunchResult": {
       "additionalProperties": false,
       "properties": {
+        "foreign_game_pids": {
+          "description": "UX16 F1: 시작 전에 이미 떠 있던 게임 설정의 실행 파일과 같은 프로세스 중 Kookabug이 기억하지 않는 것 (다른 작업·사람이 띄움 — 끄지 않는다, 알리기만). 없으면 없다",
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
         "pid": {
           "maximum": 9007199254740991,
           "minimum": 1,
           "type": "integer"
         },
         "replaced_pid": {
-          "description": "UX8: 같은 주체가 전에 kb_app_launch로 띄워 아직 살아 있던 게임을 먼저 끝냈다 (그 PID)",
+          "description": "UX8: 같은 주체가 전에 kb_app_launch로 띄워 아직 살아 있던 게임을 먼저 끝냈다 (그 PID). UX13: 다른 주체가 띄운 같은 실행 파일의 게임을 끝낸 것도 (다른 작업·탐색이 쓰는 게임이면 끄지 않고 game_in_use)",
           "maximum": 9007199254740991,
           "minimum": 1,
           "type": "integer"
@@ -822,6 +830,10 @@ export const daemonRpcSchema: unknown = {
         },
         "verdict": {
           "$ref": "#/$defs/Verdict"
+        },
+        "warning": {
+          "description": "UX16 2라운드 B: method keys 글자 입력 직전 대상 창 입력기가 한글 모드로 읽혔다 (보내기는 했다 — 화면 확인)",
+          "type": "string"
         }
       },
       "required": [
@@ -835,6 +847,9 @@ export const daemonRpcSchema: unknown = {
       "additionalProperties": false,
       "description": "글자 입력 (text와 secret 중 하나). secret은 비밀값 키 — 값은 runner가 찾고 결과·기록·오류에 원문이 없다. UX8: point(또는 text면 target)를 함께 주면 그 칸을 클릭한 뒤 입력한다(한 요청 — 클릭 위치가 비밀값 칸 상자 근거)",
       "properties": {
+        "method": {
+          "$ref": "#/$defs/TypeMethod"
+        },
         "point": {
           "description": "[x, y] 클라이언트 영역 물리 픽셀",
           "items": {
@@ -1320,6 +1335,9 @@ export const daemonRpcSchema: unknown = {
           "minLength": 1,
           "type": "string"
         },
+        "method": {
+          "$ref": "#/$defs/TypeMethod"
+        },
         "point": {
           "description": "[x, y] 클라이언트 영역 물리 픽셀",
           "items": {
@@ -1367,6 +1385,48 @@ export const daemonRpcSchema: unknown = {
       "properties": {
         "changed": {
           "type": "boolean"
+        },
+        "explore_session": {
+          "additionalProperties": false,
+          "description": "UX16 D1: 이 걸음을 기록한 탐색 세션. implicit = 세션 없이 걸어 자동으로 연 세션, opened = 이 걸음에서 열었다. 세션이 없으면 없다",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "implicit": {
+              "type": "boolean"
+            },
+            "opened": {
+              "type": "boolean"
+            },
+            "replaced": {
+              "additionalProperties": false,
+              "description": "UX16 검수 1 Mid: 이 걸음이 새 자동 세션을 열면서 닫은 지난 자동 세션 — budget = 스텝 예산을 다 씀, idle = 한동안 걸음 없음",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "reason": {
+                  "enum": [
+                    "budget",
+                    "idle"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "reason"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "id",
+            "implicit",
+            "opened"
+          ],
+          "type": "object"
         },
         "frame": {
           "$ref": "#/$defs/Frame"
@@ -1422,6 +1482,10 @@ export const daemonRpcSchema: unknown = {
         },
         "new_screen": {
           "type": "boolean"
+        },
+        "unknown_screen": {
+          "const": true,
+          "description": "UX16 D2: 판별에 맞는 화면이 없다 (처음 보는 화면 — kb_screen_save로 지도에 남긴다). 맞는 화면이 있으면 없다"
         },
         "waited_ms": {
           "minimum": 0,
@@ -3563,7 +3627,7 @@ export const daemonRpcSchema: unknown = {
           "type": "string"
         },
         "result": {
-          "description": "ok 또는 오류 코드",
+          "description": "ok 또는 오류 코드. UX13: waiting = kb_question_wait가 사람 답을 기다리기 시작함 (끝나면 그 호출의 줄이 따로 남는다)",
           "type": "string"
         },
         "seq": {
@@ -3878,7 +3942,7 @@ export const daemonRpcSchema: unknown = {
     },
     "Kb8KnowledgeSearchParams": {
       "additionalProperties": false,
-      "description": "knowledge.search (kb_knowledge_search): 지식 항목(주장·경험칙·치트·미지수)의 ID·글자에서 찾는다 (대소문자·공백 무시 포함)",
+      "description": "knowledge.search (kb_knowledge_search): 지식 항목(주장·경험칙·치트·미지수)의 ID·글자와 위키 본문(UX16, files가 없을 때)에서 찾는다 (대소문자·공백 무시 포함)",
       "properties": {
         "files": {
           "items": {
@@ -3952,6 +4016,39 @@ export const daemonRpcSchema: unknown = {
           "type": "array"
         },
         "truncated": {
+          "type": "boolean"
+        },
+        "wiki": {
+          "description": "UX16 C1: 위키 본문(wiki/**/*.md, index·log 제외)에서 맞은 줄 — 같은 페이지는 3줄, 전체 20곳까지. files를 주면 찾지 않는다(없음)",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "line": {
+                "description": "1부터 세는 줄 번호",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "path": {
+                "type": "string"
+              },
+              "snippet": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "line",
+              "path",
+              "snippet",
+              "title"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "wiki_truncated": {
           "type": "boolean"
         }
       },
@@ -4111,6 +4208,49 @@ export const daemonRpcSchema: unknown = {
             "type": "string"
           },
           "type": "array"
+        },
+        "wiki": {
+          "additionalProperties": false,
+          "description": "UX16 C2: 위키 페이지 목록 (index·log·reports 제외, 최근 수정순 30개까지). total은 전체 수, reports는 보고 페이지 수",
+          "properties": {
+            "pages": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "modified": {
+                    "$ref": "#/$defs/Timestamp"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "modified",
+                  "path",
+                  "title"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "reports": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "total": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pages",
+            "reports",
+            "total"
+          ],
+          "type": "object"
         }
       },
       "required": [
@@ -8243,6 +8383,30 @@ export const daemonRpcSchema: unknown = {
           ],
           "type": "object"
         },
+        "test_account.create": {
+          "additionalProperties": false,
+          "properties": {
+            "params": {
+              "$ref": "#/$defs/TestAccountCreateParams"
+            },
+            "renderer": {
+              "const": false
+            },
+            "result": {
+              "$ref": "#/$defs/TestAccountCreateResult"
+            },
+            "tool": {
+              "const": "kb_test_account_create"
+            }
+          },
+          "required": [
+            "params",
+            "renderer",
+            "result",
+            "tool"
+          ],
+          "type": "object"
+        },
         "unknowns.answer": {
           "additionalProperties": false,
           "properties": {
@@ -8681,7 +8845,8 @@ export const daemonRpcSchema: unknown = {
         "explore.step",
         "question.wait",
         "job.progress",
-        "wiki.read"
+        "wiki.read",
+        "test_account.create"
       ],
       "title": "Methods",
       "type": "object"
@@ -10322,8 +10487,22 @@ export const daemonRpcSchema: unknown = {
             "question"
           ]
         },
+        "missing_keys": {
+          "description": "UX13 credential: 답한 뒤에도 등록되지 않은 선택 키 — 그 키는 쓰지 않는다 (없으면 빈 목록과 같다)",
+          "items": {
+            "$ref": "#/$defs/SecretKey"
+          },
+          "type": "array"
+        },
+        "optional_keys": {
+          "description": "UX13 credential: 물은 키 중 선택 키 (사람이 비워 둘 수 있다)",
+          "items": {
+            "$ref": "#/$defs/SecretKey"
+          },
+          "type": "array"
+        },
         "secret_keys": {
-          "description": "credential: 등록된 키 이름 (값 아님)",
+          "description": "credential: 물은 키 이름 (값 아님). 선택 키 중 등록되지 않은 것은 missing_keys",
           "items": {
             "$ref": "#/$defs/SecretKey"
           },
@@ -11622,7 +11801,7 @@ export const daemonRpcSchema: unknown = {
       "type": "object"
     },
     "RequestFailedCode": {
-      "description": "-32100 request_failed의 종류 (M2 계획 2.4 오류 표). 캡처·창 오류는 M1 플랫폼 코드 그대로. M3: read_only(스냅샷 그래프 저장), not_paused(멈추지 않은 실행에 Step), run_not_debuggable(이 daemon이 띄운 UI 실행이 아님). M4 녹화: recording_active(이 daemon이 녹화 중이라 실행 거부 — starting 포함), input_lease_busy(입력 임대권을 다른 주체가 쥠), not_owner(녹화 세션을 연 연결이 아님), recorder_state_invalid(지금 녹화 상태에 맞지 않는 조작·없는 커밋 토큰), hook_failed(훅 프로세스를 띄우지 못함), hook_lost·input_overflow(훅이 끊김·중요 입력 유실로 녹화가 멈춤), no_frame(고를 프레임이 없음), 커밋 거부 classification_pending(비밀 판정 중)·text_review_required(확인 필요 입력)·secret_unresolved(키 없는 비밀값)·target_missing(대상 없는 클릭)·secret_region_overlap(비밀번호 칸과 겹치는 영역). M5: toolset_disabled(agent 연결이 켜지 않은 툴셋의 메서드 — 판정 전), force_not_allowed(agent 연결의 graph.save force), patch_invalid(graph.patch 연산이 틀림), agent_use_safe_api(agent 연결의 기록 원문 경로 — run.index·children·step·file·compare·subscribe, runs/ 이미지의 target.load_image·preview), secret_step(비밀값 스텝·agent_withhold 증거), unclassified_run(비밀값 분류 없는 옛 기록의 파일), not_evidence(그 실행의 증거 파일이 아님), video_not_served(영상 조각), recorder_frame(녹화 세션 프레임), sensitive_region(sensitive target이 보이는 화면의 OCR), frame_not_owned(agent 연결이 다른 연결이 만든 정지 화면을 씀). M5 B3: approval_required(사람 확인 필요 — data.reason no_approver면 확인할 사람 연결 없음), approval_denied(사람이 거부), approval_timeout(120초 안에 답 없음), always_not_allowed(control 도구에 항상 허용), settings_invalid(형식이 틀린 설정 파일 — 고치지 않음). M5 SECFIX: recorder_store_unclean(녹화 임시 파일을 정리하지 못함 — 메모리 스텝은 바뀌었고 daemon이 다시 정리한다). M6: plugin_failed(플러그인 작업 오류 — data.plugin_error의 code·stage·message, plugin_busy 포함), op_not_found(승인·취소할 플러그인 작업·미리보기가 없음 — 5분 지남·끝남). M7: frame_protected(보호 판정을 통과하지 못한 정지 화면 — data.reason 사유·message 안내, 민감 target 사유는 sensitive_region 그대로), protect_record_failed(UX11부터 쓰지 않음 — 옛 비밀값 보호 기록). M7 탐색: agent_only(에이전트 연결 전용 메서드), explore_active(이 연결에 탐색 세션이 이미 있음), explore_not_active(탐색 세션 없음), explore_budget_exhausted(스텝 예산 다 씀 — 판정 전), screen_exists(확정 화면과 같은 키), detect_not_matching(판정 조건이 그 정지 화면에서 맞지 않음), secret_in_text(글자 필드에 작업 토큰 원문 — data.field, UX11부터 게임 비밀값은 보지 않음), secret_unchecked(UX11부터 쓰지 않음), screens_busy(화면 지도 잠금) M8 B4: job_token_invalid(작업 토큰이 틀림·만료·폐기 — 연결 거부), job_only(작업 토큰 연결 전용 메서드), forbidden_visible(금지 문구·target·화면이 보여 입력하지 않음 — data.kind·value), forbidden_unverifiable(화면·OCR·target 확인 실패로 입력하지 않음), stalled_repeat(같은 작업에서 같은 실패 3번 — 그 테스트를 다시 돌리지 않음), case_resolution_reserved(사건 resolved·closed는 Kookabug·사람만), case_closed(닫힌 사건), verification_active(자동 채택 검증 실행 중이라 게임 입력을 받지 않음), 지식 연산 거부(duplicate_id·basis_required·basis_unknown·basis_hash_mismatch·basis_derived·human_basis_reserved·adoption_reserved·answer_reserved·too_large·path_alias) UX2: source_unavailable(원본을 읽을 수 없음 — data.reason missing·unreadable·unchecked_url·duplicate_id), unsupported_format(텍스트·docx·xlsx·pptx가 아님·너무 큼·깨짐 — data.reason), setting_not_allowed(허용 목록 밖 설정 키 제안) UX7: basis_probe(붙여 실행 agent_attach 기록은 사건·지식 근거로 쓰지 않는다)",
+      "description": "-32100 request_failed의 종류 (M2 계획 2.4 오류 표). 캡처·창 오류는 M1 플랫폼 코드 그대로. M3: read_only(스냅샷 그래프 저장), not_paused(멈추지 않은 실행에 Step), run_not_debuggable(이 daemon이 띄운 UI 실행이 아님). M4 녹화: recording_active(이 daemon이 녹화 중이라 실행 거부 — starting 포함), input_lease_busy(입력 임대권을 다른 주체가 쥠), not_owner(녹화 세션을 연 연결이 아님), recorder_state_invalid(지금 녹화 상태에 맞지 않는 조작·없는 커밋 토큰), hook_failed(훅 프로세스를 띄우지 못함), hook_lost·input_overflow(훅이 끊김·중요 입력 유실로 녹화가 멈춤), no_frame(고를 프레임이 없음), 커밋 거부 classification_pending(비밀 판정 중)·text_review_required(확인 필요 입력)·secret_unresolved(키 없는 비밀값)·target_missing(대상 없는 클릭)·secret_region_overlap(비밀번호 칸과 겹치는 영역). M5: toolset_disabled(agent 연결이 켜지 않은 툴셋의 메서드 — 판정 전), force_not_allowed(agent 연결의 graph.save force), patch_invalid(graph.patch 연산이 틀림), agent_use_safe_api(agent 연결의 기록 원문 경로 — run.index·children·step·file·compare·subscribe, runs/ 이미지의 target.load_image·preview), secret_step(비밀값 스텝·agent_withhold 증거), unclassified_run(비밀값 분류 없는 옛 기록의 파일), not_evidence(그 실행의 증거 파일이 아님), video_not_served(영상 조각), recorder_frame(녹화 세션 프레임), sensitive_region(sensitive target이 보이는 화면의 OCR), frame_not_owned(agent 연결이 다른 연결이 만든 정지 화면을 씀). M5 B3: approval_required(사람 확인 필요 — data.reason no_approver면 확인할 사람 연결 없음), approval_denied(사람이 거부), approval_timeout(120초 안에 답 없음), always_not_allowed(control 도구에 항상 허용), settings_invalid(형식이 틀린 설정 파일 — 고치지 않음). M5 SECFIX: recorder_store_unclean(녹화 임시 파일을 정리하지 못함 — 메모리 스텝은 바뀌었고 daemon이 다시 정리한다). M6: plugin_failed(플러그인 작업 오류 — data.plugin_error의 code·stage·message, plugin_busy 포함), op_not_found(승인·취소할 플러그인 작업·미리보기가 없음 — 5분 지남·끝남). M7: frame_protected(보호 판정을 통과하지 못한 정지 화면 — data.reason 사유·message 안내, 민감 target 사유는 sensitive_region 그대로), protect_record_failed(UX11부터 쓰지 않음 — 옛 비밀값 보호 기록). M7 탐색: agent_only(에이전트 연결 전용 메서드), explore_active(이 연결에 탐색 세션이 이미 있음), explore_not_active(탐색 세션 없음), explore_budget_exhausted(스텝 예산 다 씀 — 판정 전), screen_exists(확정 화면과 같은 키), detect_not_matching(판정 조건이 그 정지 화면에서 맞지 않음), secret_in_text(글자 필드에 작업 토큰 원문 — data.field, UX11부터 게임 비밀값은 보지 않음), secret_unchecked(UX11부터 쓰지 않음), screens_busy(화면 지도 잠금) M8 B4: job_token_invalid(작업 토큰이 틀림·만료·폐기 — 연결 거부), job_only(작업 토큰 연결 전용 메서드), forbidden_visible(금지 문구·target·화면이 보여 입력하지 않음 — data.kind·value), forbidden_unverifiable(화면·OCR·target 확인 실패로 입력하지 않음), stalled_repeat(같은 작업에서 같은 실패 3번 — 그 테스트를 다시 돌리지 않음), case_resolution_reserved(사건 resolved·closed는 Kookabug·사람만), case_closed(닫힌 사건), verification_active(자동 채택 검증 실행 중이라 게임 입력을 받지 않음), 지식 연산 거부(duplicate_id·basis_required·basis_unknown·basis_hash_mismatch·basis_derived·human_basis_reserved·adoption_reserved·answer_reserved·too_large·path_alias) UX2: source_unavailable(원본을 읽을 수 없음 — data.reason missing·unreadable·unchecked_url·duplicate_id), unsupported_format(텍스트·docx·xlsx·pptx가 아님·너무 큼·깨짐 — data.reason), setting_not_allowed(허용 목록 밖 설정 키 제안) UX7: basis_probe(붙여 실행 agent_attach 기록은 사건·지식 근거로 쓰지 않는다) UX13: game_in_use(띄우려는 같은 게임을 다른 작업·탐색이 쓰는 중 — 아무것도 끄지 않음) UX14: policy_denied(팀 정책이 꺼 둔 Agent 동작 — 테스트 계정 만들기)",
       "enum": [
         "approval_required",
         "classification_pending",
@@ -11743,7 +11922,9 @@ export const daemonRpcSchema: unknown = {
         "setting_not_allowed",
         "question_limit",
         "secret_missing",
-        "basis_probe"
+        "basis_probe",
+        "game_in_use",
+        "policy_denied"
       ],
       "title": "RequestFailedCode",
       "type": "string"
@@ -12671,6 +12852,10 @@ export const daemonRpcSchema: unknown = {
           "minLength": 1,
           "type": "string"
         },
+        "keep_game": {
+          "description": "UX16 E1: 실행이 끝나도(pass·fail·error) 이 실행이 띄운 게임을 끄지 않고 부른 주체의 게임(@game)으로 넘긴다. 그래프의 게임 종료 노드는 그대로 끈다. 붙여 실행에는 해당 없음",
+          "type": "boolean"
+        },
         "path": {
           "$ref": "#/$defs/WorkspacePath"
         },
@@ -12694,6 +12879,14 @@ export const daemonRpcSchema: unknown = {
     "RunStartResult": {
       "additionalProperties": false,
       "properties": {
+        "foreign_game_pids": {
+          "description": "UX16 F1: 시작 전에 이미 떠 있던 게임 설정의 실행 파일과 같은 프로세스 중 Kookabug이 기억하지 않는 것 (다른 작업·사람이 띄움 — 끄지 않는다, 알리기만). 없으면 없다",
+          "items": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
         "graph": {
           "$ref": "#/$defs/WorkspacePath"
         },
@@ -12718,9 +12911,16 @@ export const daemonRpcSchema: unknown = {
         "run_id": {
           "$ref": "#/$defs/RunId"
         },
+        "until": {
+          "description": "UX16: attention(기본)이면 기다리는 동안 주의 사건(처리되지 않은 fail·오류·재시도 끝 실패·창 바뀜·취소·제어 끊김·낯선 같은 게임 프로세스 — 다음 노드를 이은 fail 갈래·재시도 뒤 성공은 아님)이 생겨도 바로 돌려준다. end면 끝날 때까지만",
+          "enum": [
+            "attention",
+            "end"
+          ]
+        },
         "wait_ms": {
-          "description": "UX7: 끝나기를 이만큼 기다린다 (daemon 안에서 — 호출 한 번, UX8: 최대 60000)",
-          "maximum": 60000,
+          "description": "UX7: 끝나기를 이만큼 기다린다 (daemon 안에서 — 호출 한 번, UX16: 최대 600000)",
+          "maximum": 600000,
           "minimum": 0,
           "type": "integer"
         }
@@ -12763,6 +12963,43 @@ export const daemonRpcSchema: unknown = {
               "type": "null"
             }
           ]
+        },
+        "progress": {
+          "additionalProperties": false,
+          "description": "UX16: 진행 요약 (Agent 연결만) — 지금 노드 제목, 경과, 마지막 주의 사건 몇 줄",
+          "properties": {
+            "attention": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "elapsed_ms": {
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "new_attention": {
+              "description": "이번 기다림 동안 새로 생긴 주의 사건 수",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "node": {
+              "type": [
+                "null",
+                "string"
+              ]
+            }
+          },
+          "required": [
+            "attention",
+            "elapsed_ms",
+            "new_attention",
+            "node"
+          ],
+          "type": "object"
         },
         "run_dir": {
           "type": "string"
@@ -12998,6 +13235,49 @@ export const daemonRpcSchema: unknown = {
       "additionalProperties": false,
       "description": "화면 지도 카드: 확정 화면(node = ID) 또는 탐색 후보(node = x:<세션>/<키>)",
       "properties": {
+        "adopt_error": {
+          "description": "UX15: 자동 반영 실패 이유 (후보 카드, 또는 고친 내용을 반영하지 못한 확정 화면)",
+          "type": "string"
+        },
+        "adopt_error_kind": {
+          "description": "UX15: adopt_error 종류 — content(화면을 다시 저장하거나 고쳐야), retry(다음 지도 열기 때 다시)",
+          "enum": [
+            "content",
+            "retry"
+          ]
+        },
+        "auto": {
+          "description": "UX15: 자동 반영으로 이 확정 화면에 들어온 후보 (세션·키·방식)",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "mode": {
+                "enum": [
+                  "new",
+                  "merge",
+                  "update"
+                ]
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "session"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "branches": {
+          "description": "UX15 E: 같은 입력이 서로 다른 도착 둘 이상으로 가는 입력 수 (조건 note가 모두 있는 것은 빼고 셈)",
+          "minimum": 0,
+          "type": "integer"
+        },
         "counts": {
           "additionalProperties": false,
           "properties": {
@@ -13142,11 +13422,23 @@ export const daemonRpcSchema: unknown = {
     "ScreenMapEdge": {
       "additionalProperties": false,
       "properties": {
+        "branch": {
+          "description": "UX15 E: 같은 출발·같은 입력이 다른 도착으로도 간다. noted = 그 이동들에 모두 note(조건)가 있다",
+          "enum": [
+            "noted",
+            "unexplained"
+          ]
+        },
         "from": {
           "type": "string"
         },
         "label": {
           "type": "string"
+        },
+        "merged": {
+          "description": "UX15 C: 이 요소 클릭에 합친 점 클릭 수 (점이 요소 안, 도착 같음)",
+          "minimum": 1,
+          "type": "integer"
         },
         "note": {
           "type": "string"
@@ -13208,6 +13500,40 @@ export const daemonRpcSchema: unknown = {
         "frame_id"
       ],
       "title": "ScreenReadTextParams",
+      "type": "object"
+    },
+    "ScreensAdoptItem": {
+      "additionalProperties": false,
+      "description": "UX15 자동 반영 하나: 반영했으면 id·mode·path, 못 했으면 error (후보는 확인 전에 남고 다음 저장 때 다시)",
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "new",
+            "merge",
+            "update"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "session"
+      ],
+      "title": "ScreensAdoptItem",
       "type": "object"
     },
     "ScreensCandidateRef": {
@@ -14125,6 +14451,13 @@ export const daemonRpcSchema: unknown = {
     "ScreensSaveResult": {
       "additionalProperties": false,
       "properties": {
+        "adopted": {
+          "description": "UX15: 이 저장 뒤 자동 반영(automation.screens.auto_adopt)한 것·실패한 것",
+          "items": {
+            "$ref": "#/$defs/ScreensAdoptItem"
+          },
+          "type": "array"
+        },
         "also_matches": {
           "items": {
             "additionalProperties": false,
@@ -14219,6 +14552,30 @@ export const daemonRpcSchema: unknown = {
               "from",
               "now_from",
               "removed",
+              "to"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "retargeted": {
+          "description": "UX15 E: 같은 정지 화면에 도착한 최근 이동의 도착을 방금 저장한 더 구체적인 화면으로 고친 것",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "from": {
+                "type": "string"
+              },
+              "old": {
+                "type": "string"
+              },
+              "to": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "from",
+              "old",
               "to"
             ],
             "type": "object"
@@ -14767,6 +15124,101 @@ export const daemonRpcSchema: unknown = {
       "title": "TargetSaveResult",
       "type": "object"
     },
+    "TestAccountCreateParams": {
+      "additionalProperties": false,
+      "description": "test_account.create (kb_test_account_create, UX14): 키마다 새 값(접두어 + 날짜 MMDD + 무작위)을 만들어 이 워크스페이스 비밀값(자격 증명 관리자)에 저장한다. 팀 정책 automation.test_accounts.self_create가 꺼져 있으면 policy_denied. 이미 있는 키는 exists(replace면 새 값으로). 만든 키를 묻는 열린 계정 질문은 Agent 답으로 닫는다",
+      "properties": {
+        "keys": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "charset": {
+                "description": "글자 종류. 없으면 lower_digits (영소문자+숫자)",
+                "enum": [
+                  "alnum",
+                  "digits",
+                  "lower",
+                  "lower_digits"
+                ]
+              },
+              "key": {
+                "$ref": "#/$defs/SecretKey"
+              },
+              "max_length": {
+                "description": "최대 길이. 없으면 16",
+                "maximum": 64,
+                "minimum": 4,
+                "type": "integer"
+              },
+              "prefix": {
+                "description": "앞에 붙일 글 (글자 종류에 없는 글자는 빼고 앞 16자까지). 없으면 kb (digits면 없음)",
+                "type": "string"
+              }
+            },
+            "required": [
+              "key"
+            ],
+            "type": "object"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "type": "array"
+        },
+        "replace": {
+          "description": "이미 있는 키도 새 값으로 바꾼다 (계정이 막혔거나 새 계정으로 다시 시작할 때). 없으면 false",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "keys"
+      ],
+      "title": "TestAccountCreateParams",
+      "type": "object"
+    },
+    "TestAccountCreateResult": {
+      "additionalProperties": false,
+      "properties": {
+        "accounts": {
+          "description": "만든 값 (버리는 테스트 계정 — 아이디는 보고에 적어도 된다, 비밀번호 값은 위키·보고·질문에 쓰지 않는다)",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "$ref": "#/$defs/SecretKey"
+              },
+              "replaced": {
+                "description": "이미 있던 키를 새 값으로 바꿨다",
+                "type": "boolean"
+              },
+              "value": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "replaced",
+              "value"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "answered": {
+          "description": "Agent 답으로 닫은 계정 질문(credential 미지수) ID",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "accounts",
+        "answered"
+      ],
+      "title": "TestAccountCreateResult",
+      "type": "object"
+    },
     "Timestamp": {
       "description": "UTC 시각, 밀리초까지 (2026-10-29T06:02:11.104Z)",
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
@@ -14821,6 +15273,7 @@ export const daemonRpcSchema: unknown = {
         "kb_source_list",
         "kb_source_read",
         "kb_target_create",
+        "kb_test_account_create",
         "kb_toolset_enable",
         "kb_triage_signals",
         "kb_wiki_read",
@@ -14892,6 +15345,15 @@ export const daemonRpcSchema: unknown = {
       ],
       "title": "TreeEntry",
       "type": "object"
+    },
+    "TypeMethod": {
+      "description": "UX16: 글자를 보내는 방법. unicode(기본) = 글자 그대로(KEYEVENTF_UNICODE), keys = 글자마다 지금 자판의 가상 키 누르기·떼기(필요하면 shift) — 게임 콘솔처럼 글자 입력이 안 들어가는 칸용. 지금 자판에 없는 글자는 거부, 한국어 입력기가 켜진 창에서는 한글로 바뀔 수 있다",
+      "enum": [
+        "keys",
+        "unicode"
+      ],
+      "title": "TypeMethod",
+      "type": "string"
     },
     "UiClientInfo": {
       "additionalProperties": false,

@@ -1,5 +1,61 @@
 {
   "$defs": {
+    "ExploreAdopted": {
+      "additionalProperties": false,
+      "description": "UX15 자동 반영 기록 하나 (후보 키별). 반영하면 id·mode·card_sha·screen_sha, 못 하면 error",
+      "properties": {
+        "at": {
+          "description": "UTC ISO 8601",
+          "type": "string"
+        },
+        "card_sha": {
+          "description": "반영한(또는 실패한) 후보 카드 바이트 sha256",
+          "type": "string"
+        },
+        "error": {
+          "maxLength": 1000,
+          "type": "string"
+        },
+        "error_kind": {
+          "description": "content = 내용 문제(판정 조건 없음·자기 판정 실패 등, 다시 저장해야), retry = 파일·경쟁·일시적 문제(다음 지도 열기 때 다시)",
+          "enum": ["content", "retry"]
+        },
+        "failed_sha": {
+          "description": "내용 문제로 반영하지 못한 후보 카드 바이트 sha256 (같은 내용이면 다시 하지 않는다 — 다시 저장하면 다시)",
+          "type": "string"
+        },
+        "files": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "자동 반영이 마지막으로 쓴 판정 target·대표 스크린샷 파일 → sha256. 지금 sha가 다르면(사람이 고침) 같은 키 재저장도 덮지 않는다",
+          "type": "object"
+        },
+        "id": {
+          "maxLength": 128,
+          "pattern": "^[^/\\\\]+$",
+          "type": "string"
+        },
+        "mode": {
+          "enum": ["new", "merge", "update"]
+        },
+        "moves": {
+          "description": "이 후보가 지난번 반영 때 낸 이동 (원문 JSON) — 후보에서 빠진 이동(옮기기·도착 고침)을 확정 화면에서도 빼는 근거",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 400,
+          "type": "array"
+        },
+        "screen_sha": {
+          "description": "자동 반영이 마지막으로 쓴 확정 화면 바이트 sha256 (그 뒤 바뀌었으면 사람·다른 세션이 고친 것)",
+          "type": "string"
+        }
+      },
+      "required": ["at"],
+      "title": "ExploreAdopted",
+      "type": "object"
+    },
     "ExploreApproval": {
       "additionalProperties": false,
       "description": "\"이 탐색 동안 허용\" 감사 기록 하나 (값 없음)",
@@ -32,6 +88,16 @@
   "additionalProperties": false,
   "description": "에이전트 탐색 세션 기록 (screens/_explored/<세션 ID>/explore.json, M7)",
   "properties": {
+    "adopted": {
+      "additionalProperties": {
+        "$ref": "#/$defs/ExploreAdopted"
+      },
+      "description": "UX15 자동 반영: 후보 키 → 기록. 반영된 후보 원본은 지우지 않고 남긴다(되돌릴 근거)",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,63}$"
+      },
+      "type": "object"
+    },
     "agent": {
       "additionalProperties": false,
       "properties": {
@@ -75,6 +141,10 @@
     "id": {
       "pattern": "^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$",
       "type": "string"
+    },
+    "implicit": {
+      "const": true,
+      "description": "UX16 D1: Agent가 탐색 세션 없이 kb_explore_step(입력)을 불러 자동으로 연 세션 (자유 조작도 지도에 남긴다). 아니면 없다"
     },
     "max_steps": {
       "maximum": 1000,

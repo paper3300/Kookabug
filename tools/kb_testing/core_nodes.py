@@ -73,8 +73,15 @@ P1_VALUE_NODE_TYPES: Final = frozenset({"core.math.calc", "core.var.add"})
 # M5 B4: Agent 판단 (MVP 노드 목록 10장)
 M5_AGENT_NODE_TYPES: Final = frozenset({"core.agent.cli_judge", "core.agent.api_judge"})
 
+# UX16 F2: 서버 닿는지 확인 (MVP 노드 목록 9장 아래 네트워크)
+UX16_NET_NODE_TYPES: Final = frozenset({"core.net.reachable"})
+
 SDK_NODE_TYPES: Final = (
-    M0A_SDK_NODE_TYPES | M1_NODE_TYPES | P1_VALUE_NODE_TYPES | M5_AGENT_NODE_TYPES
+    M0A_SDK_NODE_TYPES
+    | M1_NODE_TYPES
+    | P1_VALUE_NODE_TYPES
+    | M5_AGENT_NODE_TYPES
+    | UX16_NET_NODE_TYPES
 )
 
 CORE_NODE_TYPES: Final = ENGINE_NODE_TYPES | SDK_NODE_TYPES
@@ -96,4 +103,5 @@ CORE_NODE_MODULES: Final = (
     "kookabug_nodes.ocr",
     "kookabug_nodes.agent",
     "kookabug_nodes.qa",
+    "kookabug_nodes.net",
 )

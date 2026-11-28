@@ -52,6 +52,7 @@ from typing import Any, Final, Literal
 from kookabug_core.canonical import canonical_dumps, loads_strict
 from kookabug_core.documents import DocumentError, write_atomic
 from kookabug_core.screen_lock import ScreensBusy, screens_lock
+from kookabug_core.screen_moves import collapse_points, element_rects
 from kookabug_core.screens import (
     EXPLORE_FILE,
     EXPLORED_DIR,
@@ -75,8 +76,10 @@ __all__ = [
     "Plan",
     "PromoteError",
     "PromoteRequest",
+    "adopt",
     "check",
     "discard",
+    "note_failure",
     "plan",
     "promote",
     "recover",
@@ -218,6 +221,9 @@ class PromoteRequest:
     replace_shot: bool = False
     replace_detect: bool = False
     base_revisions: Mapping[str, str | None] = field(default_factory=dict[str, str | None])
+    auto: bool = False
+    """UX15 자동 반영 (`adopt`): 후보 파일을 지우지 않고(되돌릴 근거), 합치기는 더하기만
+    (`_auto_merge`), `explore.json` `adopted`에 기록한다."""
 
 
 @dataclass(slots=True)
@@ -234,6 +240,8 @@ class Plan:
     revisions: dict[str, str | None] = field(default_factory=dict[str, str | None])
     warnings: list[str] = field(default_factory=list[str])
     candidate: ScreenDef | None = None
+    adopted: dict[str, Any] | None = None
+    """자동 반영 기록 (`explore.json` `adopted[키]`, UX15) — 마무리가 `promoted`와 함께 쓴다."""
 
 
 def _session_rel(session: str) -> str:
@@ -375,6 +383,9 @@ def plan(root: Path, request: PromoteRequest) -> Plan:
     promoted: dict[str, str] = {
         str(k): str(v) for k, v in (explore_doc.get("promoted") or {}).items() if isinstance(v, str)
     }
+    records = explore_doc.get("adopted")
+    record = records.get(key) if isinstance(records, dict) else None
+    record = record if isinstance(record, dict) else None
 
     if request.mode == "new":
         if candidate.incomplete or not candidate.detect():
@@ -447,10 +458,27 @@ def plan(root: Path, request: PromoteRequest) -> Plan:
                 p.creates.append((new_shot, image))
                 out["shot"] = {**shot, "image": new_shot}
         moves, _ = _rewrite_to(out.get("moves"), mapping)
+        if request.auto:
+            # 점 클릭 = 요소 클릭 (UX15 C)
+            moves, _ = collapse_points(moves, element_rects(out.get("elements") or []))
         if moves:
             out["moves"] = moves
         p.revisions[dest] = None
+        mode = "new"
+    elif request.auto:
+        out, before = _load_dict(root, dest)
+        p.revisions[dest] = sha256_of(before)
+        out["format"] = "kookabug.screen/1"
+        owner = _owner(record, promoted.get(key), new_id, sha256_of(before))
+        mode = "update" if owner else "merge"
+        if owner:
+            _owner_fields(root, out, doc, request, key, new_id, dest_dir, target_dir, p)
+        else:
+            _fill_fields(root, out, doc, request, key, new_id, dest_dir, p)
+        others = _other_moves(root, new_id, (request.session, key))
+        _auto_merge(out, doc, mapping, record, others)
     else:
+        mode = "merge"
         out, before = _load_dict(root, dest)
         p.revisions[dest] = sha256_of(before)
         out["format"] = "kookabug.screen/1"  # /0 → /1: 원래 값에 더한다
@@ -500,14 +528,38 @@ def plan(root: Path, request: PromoteRequest) -> Plan:
         parse_screen(out, dest)
     except ScreenFileError as exc:
         raise PromoteError("validation_failed", str(exc), path=dest) from exc
+    encoded = _encode(out)
     if request.mode == "new":
-        p.creates.insert(0, (dest, _encode(out)))
+        p.creates.insert(0, (dest, encoded))
     else:
         before_sha = p.revisions[dest]
         assert before_sha is not None
-        p.replaces.insert(0, (dest, before_sha, _encode(out)))
+        p.replaces.insert(0, (dest, before_sha, encoded))
+    files: dict[str, str] = {}
+    if request.auto:
+        known = (record or {}).get("files") if record is not None else None
+        files = _settle_creates(root, p, known if isinstance(known, dict) else {})
     for rel, _ in p.creates:
         p.revisions.setdefault(rel, None)
+
+    if request.auto:
+        p.adopted = {
+            "id": new_id,
+            "mode": mode,
+            "card_sha": sha256_of(raw),
+            "screen_sha": sha256_of(encoded),
+            "moves": [_raw(m) for m in doc.get("moves") or [] if isinstance(m, dict)],
+            "at": _now(),
+        }
+        if files:
+            p.adopted["files"] = files
+        if key != new_id:
+            _auto_rename(root, request.session, key, new_id, promoted, p)
+        # 후보 파일은 지우지 않는다 (되돌릴 근거 — UX15 A4)
+        for rel, _ in p.creates:
+            if _plain(root, rel).exists():
+                raise PromoteError("exists", f"'{rel}'이(가) 이미 있다", path=rel)
+        return p
 
     # 키가 ID와 다르면: 같은 세션 남은 후보·같은 세션에서 승격된 확정 화면의 `to: 키`를 고친다
     if key != new_id:
@@ -557,6 +609,282 @@ def _add_rename(root: Path, rel: str, rename: Mapping[str, str], p: Plan) -> Non
 
 def _same_move(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     return a.get("via") == b.get("via") and a.get("to") == b.get("to")
+
+
+# ---------------------------------------------------------------- 자동 반영 (UX15 A2)
+
+
+def _raw(move: Mapping[str, Any]) -> str:
+    return json.dumps(move, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def _sig(move: Mapping[str, Any]) -> str:
+    """이동 서명 (via·to·status·note) — 자동 반영한 이동인지 가리는 데 쓴다."""
+    return _raw({k: move.get(k) for k in ("via", "to", "status", "note")})
+
+
+def _mapped(move: Mapping[str, Any], mapping: Mapping[str, str]) -> dict[str, Any]:
+    to = move.get("to")
+    if isinstance(to, str) and to in mapping:
+        return {**move, "to": mapping[to]}
+    return dict(move)
+
+
+def _owner(
+    record: Mapping[str, Any] | None, promoted_id: str | None, new_id: str, sha: str
+) -> bool:
+    """이 후보가 만든 확정 화면이고, 그 뒤 자동 반영 말고는 아무도 고치지 않았는가 (마지막으로 쓴
+    바이트 그대로). 그러면 후보의 제목·설명·판정·스크린샷·요소를 그대로 반영한다 (같은 키
+    재저장)."""
+    return (
+        record is not None
+        and promoted_id == new_id
+        and record.get("id") == new_id
+        and record.get("mode") in ("new", "update")
+        and record.get("screen_sha") == sha
+    )
+
+
+def _owner_fields(
+    root: Path,
+    out: dict[str, Any],
+    doc: Mapping[str, Any],
+    request: PromoteRequest,
+    key: str,
+    new_id: str,
+    dest_dir: str,
+    target_dir: str,
+    p: Plan,
+) -> None:
+    for name in ("title", "description", "kind"):
+        if doc.get(name) is not None:
+            out[name] = doc[name]
+    cand = [e for e in doc.get("elements") or [] if isinstance(e, dict)]
+    names = {e.get("name") for e in cand}
+    elements = [*cand, *(e for e in out.get("elements") or [] if e.get("name") not in names)]
+    if elements:
+        out["elements"] = elements
+    if doc.get("detect"):
+        out["detect"] = _copy_targets(
+            root, doc.get("detect") or {}, request.session, key, target_dir, "", p
+        )
+    _copy_shot(root, out, doc, request, key, new_id, dest_dir, p)
+
+
+def _fill_fields(
+    root: Path,
+    out: dict[str, Any],
+    doc: Mapping[str, Any],
+    request: PromoteRequest,
+    key: str,
+    new_id: str,
+    dest_dir: str,
+    p: Plan,
+) -> None:
+    """합치기: 확정 화면 값은 그대로, 빈 것만 채운다. 요소는 이름 기준 합집합."""
+    for name in ("title", "description"):
+        if out.get(name) is None and doc.get(name) is not None:
+            out[name] = doc[name]
+    elements = [e for e in out.get("elements") or [] if isinstance(e, dict)]
+    names = {e.get("name") for e in elements}
+    for e in doc.get("elements") or []:
+        if isinstance(e, dict) and e.get("name") not in names:
+            elements.append(e)
+            names.add(e.get("name"))
+    if elements:
+        out["elements"] = elements
+    if out.get("shot") is None:
+        _copy_shot(root, out, doc, request, key, new_id, dest_dir, p)
+
+
+def _copy_shot(
+    root: Path,
+    out: dict[str, Any],
+    doc: Mapping[str, Any],
+    request: PromoteRequest,
+    key: str,
+    new_id: str,
+    dest_dir: str,
+    p: Plan,
+) -> None:
+    shot = doc.get("shot")
+    own = f"{_session_rel(request.session)}/{key}.shot.png"
+    if not isinstance(shot, dict) or shot.get("image") != own:
+        return
+    image = _read(root, own)
+    if image is None:
+        return
+    new_shot = f"{dest_dir}/{new_id}.shot.png"
+    p.creates.append((new_shot, image))
+    out["shot"] = {**shot, "image": new_shot}
+
+
+def _moves_by_session(
+    root: Path, screen_id: str, skip: tuple[str, str] | None = None
+) -> dict[str, set[str]]:
+    """이 확정 화면으로 자동 반영된 후보(`skip` 말고)가 낸 이동 서명, 세션별 (그 세션 `promoted`로
+    `to`를 푼 것). 어디에도 없는 이동은 사람이 썼거나 고친 것으로 본다."""
+    out: dict[str, set[str]] = {}
+    base = _plain(root, f"{SCREENS_DIR}/{EXPLORED_DIR}")
+    if not base.is_dir():
+        return out
+    for folder in sorted(base.iterdir(), key=lambda f: f.name):
+        if not folder.is_dir() or SESSION_PATTERN.fullmatch(folder.name) is None:
+            continue
+        try:
+            record, _ = _load_dict(root, f"{_session_rel(folder.name)}/{EXPLORE_FILE}")
+        except PromoteError:
+            continue
+        promoted = {
+            str(k): str(v) for k, v in (record.get("promoted") or {}).items() if isinstance(v, str)
+        }
+        adopted = record.get("adopted")
+        if not isinstance(adopted, dict):
+            continue
+        for key, sid in promoted.items():
+            if sid != screen_id or (folder.name, key) == skip or key not in adopted:
+                continue
+            try:
+                card, _ = _load_dict(root, f"{_session_rel(folder.name)}/{key}{SUFFIX}")
+            except PromoteError:
+                continue
+            for m in card.get("moves") or []:
+                if isinstance(m, dict):
+                    out.setdefault(folder.name, set()).add(_sig(_mapped(m, promoted)))
+    return out
+
+
+def _other_moves(root: Path, screen_id: str, skip: tuple[str, str]) -> set[str]:
+    """이 확정 화면으로 자동 반영된 다른 후보(`skip` 말고)가 낸 이동 서명 전부."""
+    return set().union(*_moves_by_session(root, screen_id, skip).values())
+
+
+def _auto_merge(
+    out: dict[str, Any],
+    doc: Mapping[str, Any],
+    mapping: Mapping[str, str],
+    record: Mapping[str, Any] | None,
+    others: set[str],
+) -> None:
+    """이동 합치기 (UX15 A2). 더하기만 한다 — 같은 via·to가 있으면 tried가 untried를 이기고, 가 본
+    길(같은 via tried)이 생긴 도착 없는 untried는 없앤다. 사람이 쓴 이동(어느 자동 반영 후보에도
+    없는 것)은 지우거나 고치지 않는다. 이 후보가 지난번에 낸 이동이 후보에서 빠졌으면(옮기기·도착
+    고침) 그대로인 것만 뺀다."""
+    cand = [_mapped(m, mapping) for m in doc.get("moves") or [] if isinstance(m, dict)]
+    now = {_sig(m) for m in cand}
+    prev: set[str] = set()
+    for text in (record or {}).get("moves") or []:
+        with contextlib.suppress(ValueError, TypeError):
+            prev.add(_sig(_mapped(json.loads(text), mapping)))
+    auto = others | now
+    moves = [dict(m) for m in out.get("moves") or [] if isinstance(m, dict)]
+    gone = prev - now - others
+    moves = [m for m in moves if _sig(m) not in gone]
+    for m in cand:
+        same = next((o for o in moves if _same_move(o, m)), None)
+        if same is not None:
+            if _sig(same) in auto or _sig(same) in prev:
+                if m.get("status") == "tried":
+                    same["status"] = "tried"
+                if m.get("note") is not None and same.get("note") is None:
+                    same["note"] = m["note"]
+                auto.add(_sig(same))
+            continue
+        if (
+            m.get("status") == "untried"
+            and m.get("to") is None
+            and any(o.get("via") == m.get("via") and o.get("status") == "tried" for o in moves)
+        ):
+            continue  # 이미 가 본 길
+        moves.append(dict(m))
+
+    def human(m: Mapping[str, Any]) -> bool:
+        return _sig(m) not in auto
+
+    tried = [o.get("via") for o in moves if o.get("status") == "tried"]
+    moves = [
+        m
+        for m in moves
+        if not (
+            m.get("status") == "untried"
+            and m.get("to") is None
+            and m.get("via") in tried
+            and not human(m)
+        )
+    ]
+    moves, _ = collapse_points(moves, element_rects(out.get("elements") or []), keep=human)
+    if moves:
+        out["moves"] = moves
+    else:
+        out.pop("moves", None)
+
+
+def _settle_creates(root: Path, p: Plan, known: Mapping[str, Any]) -> dict[str, str]:
+    """자동 반영: 이미 있는 파일(같은 키 재저장의 판정 target·스크린샷)은 만들기 대신 바꾸기로,
+    같은 바이트면 뺀다. 바꾸기는 지난 자동 반영이 쓴 그대로(`known` — `adopted.files`의 sha)일
+    때만 — 사람이 target 편집기 등으로 고친 파일은 두고 경고한다(검수 1 Mid 1). 이번 반영 뒤
+    `adopted.files`(그대로 둔 파일은 옛 기록을 남겨 다음에도 덮지 않는다)."""
+    files = {str(k): str(v) for k, v in known.items() if isinstance(v, str)}
+    creates: list[tuple[str, bytes]] = []
+    for rel, data in p.creates:
+        if rel == p.path:
+            creates.append((rel, data))
+            continue
+        current = _read(root, rel)
+        if current is None:
+            creates.append((rel, data))
+            files[rel] = sha256_of(data)
+            continue
+        if current == data or any(r == rel for r, _, _ in p.replaces):
+            files.setdefault(rel, sha256_of(current))
+            continue
+        sha = sha256_of(current)
+        if known.get(rel) != sha:
+            if p.request.mode == "new":
+                raise PromoteError("exists", f"'{rel}'이(가) 이미 있다", path=rel)
+            p.warnings.append(f"'{rel}'은(는) 자동 반영 뒤 바뀌어(사람이 고침) 덮지 않았다")
+            continue
+        p.replaces.append((rel, sha, data))
+        p.revisions[rel] = sha
+        files[rel] = sha256_of(data)
+    p.creates = creates
+    return files
+
+
+def _auto_rename(
+    root: Path, session: str, key: str, new_id: str, promoted: Mapping[str, str], p: Plan
+) -> None:
+    """자동 반영한 키가 다른 ID가 됐다: 이 세션이 반영한 확정 화면들에서 `to: 키` 이동 중 **이
+    세션 후보만** 낸 것에 `to: 새 ID` 이동을 더한다(고치지 않는다 — 그 키가 확정 화면을 뜻했을 수도
+    있다, 같은 via 다른 도착은 지도의 갈래 표시로 보인다). 사람이 쓴·고친 이동과 다른 세션이 낸
+    이동은 손대지 않는다 (검수 1 High). 저장이 다른 화면의 확정 ID 키를 막으므로 옛·동시 세션
+    에서만 생긴다."""
+    index = screen_index(Workspace.open(root))
+    for sid in sorted(set(promoted.values()) - {new_id}):
+        paths = index.get(sid, [])
+        if len(paths) != 1 or any(r == paths[0] for r, _, _ in p.replaces):
+            continue
+        try:
+            doc, raw = _load_dict(root, paths[0])
+        except PromoteError:
+            continue
+        by_session = _moves_by_session(root, sid)
+        mine = by_session.get(session, set())
+        theirs: set[str] = set().union(*(v for s, v in by_session.items() if s != session))
+        moves = [m for m in doc.get("moves") or [] if isinstance(m, dict)]
+        added = False
+        for m in list(moves):
+            if m.get("to") != key or _sig(m) not in mine or _sig(m) in theirs:
+                continue
+            fresh = {**m, "to": new_id}
+            if not any(_same_move(o, fresh) for o in moves):
+                moves.append(fresh)
+                added = True
+        if added:
+            doc["moves"] = moves
+            before = sha256_of(raw)
+            p.replaces.append((paths[0], before, _encode(doc)))
+            p.revisions[paths[0]] = before
 
 
 # ---------------------------------------------------------------- 잠금
@@ -716,25 +1044,91 @@ def promote(root: Path, request: PromoteRequest) -> dict[str, Any]:
                 "확인한 뒤 화면 지도 파일이 바뀌었다 — 다시 확인한다",
                 paths=changed,
             )
-        tx = _Tx(root, p)
+        return _run(root, p, recovered)
+
+
+def adopt(root: Path, request: PromoteRequest) -> dict[str, Any]:
+    """자동 반영 거래 한 번 (UX15 A2): 승격과 같은 잠금·저널·복구를 쓰고, 잠금 안에서 계획한 그대로
+    쓴다(사람 확인이 없어 revision 대조 없음). 바뀔 파일이 없으면 `explore.json` 기록만.
+    `{path, id, mode, cleanup_pending, warnings}`."""
+    if not request.auto:
+        raise ValueError("adopt는 auto 요청만 받는다")
+    with _locked(root, writing=True) as recovered:
+        p = plan(root, request)
+        assert p.adopted is not None
+        mode = str(p.adopted["mode"])
+        p.replaces = [(r, b, d) for r, b, d in p.replaces if b != sha256_of(d)]
+        if not p.creates and not p.replaces:
+            done = _mark_promoted(root, request.session, request.key, p.id, p.adopted)
+            warnings = [*recovered, *([done] if done else [])]
+            return {"path": p.path, "id": p.id, "mode": mode, "cleanup_pending": False,
+                    "warnings": warnings}  # fmt: skip
+        return {**_run(root, p, recovered), "mode": mode}
+
+
+def note_failure(
+    root: Path,
+    session: str,
+    key: str,
+    error: str,
+    card_sha: str | None,
+    *,
+    content: bool = True,
+) -> None:
+    """자동 반영 실패를 `explore.json` `adopted[키]`에 남긴다 (지도 카드·사이드바가 보인다).
+    전에 반영한 기록(id·mode·sha)은 그대로 두고 `error`·`error_kind`(+ 내용 문제면 `failed_sha` —
+    같은 내용이면 다시 하지 않는다)만 바꾼다. 일시적 문제(`content=False`)는 `failed_sha`를 지워
+    다음 지도 열기 때 다시 한다 (검수 1 Mid 2). 잠금·쓰기 실패는 무시한다 (기록 없이도 다시
+    한다)."""
+    rel = f"{_session_rel(session)}/{EXPLORE_FILE}"
+    with contextlib.suppress(PromoteError, ScreensBusy, OSError), screens_lock(root):
+        raw = _read(root, rel)
+        if raw is None:
+            return
         try:
-            tx.prepare()
-            tx.publish()
-            _stage("before_commit")
-        except BaseException:
-            tx.rollback_now()  # 저널이 없으면 거래 폴더만, 있으면 이 거래가 쓴 바이트만 되돌린다
-            raise
-        tx.commit()
-        pending = False
-        warnings = [*recovered, *p.warnings]
-        try:
-            _stage("after_commit")
-            warnings += _finish(root, tx.folder, tx.journal)
-            pending = tx.folder.exists()
-        except Exception as exc:  # 커밋 뒤: 성공이다. 마무리는 다음 잠금에서
-            log.warning("승격 마무리가 남았다 (%s): %s", tx.folder.name, exc)
-            pending = True
-        return {"path": p.path, "id": p.id, "cleanup_pending": pending, "warnings": warnings}
+            doc = json.loads(raw.decode("utf-8"))
+        except UnicodeDecodeError, ValueError:
+            return
+        if not isinstance(doc, dict):
+            return
+        records = doc.get("adopted")
+        records = dict(records) if isinstance(records, dict) else {}
+        old = records.get(key)
+        entry: dict[str, Any] = dict(old) if isinstance(old, dict) else {}
+        entry.update(error=error[:1000], error_kind="content" if content else "retry", at=_now())
+        if content and card_sha is not None:
+            entry["failed_sha"] = card_sha
+        else:
+            entry.pop("failed_sha", None)
+        records[key] = entry
+        doc["adopted"] = records
+        with contextlib.suppress(DocumentError):
+            write_atomic(
+                _plain(root, rel), json.dumps(doc, ensure_ascii=False, indent=1).encode("utf-8")
+            )
+
+
+def _run(root: Path, p: Plan, recovered: list[str]) -> dict[str, Any]:
+    """잠금 안: 계획을 저널 거래로 게시·커밋·마무리한다."""
+    tx = _Tx(root, p)
+    try:
+        tx.prepare()
+        tx.publish()
+        _stage("before_commit")
+    except BaseException:
+        tx.rollback_now()  # 저널이 없으면 거래 폴더만, 있으면 이 거래가 쓴 바이트만 되돌린다
+        raise
+    tx.commit()
+    pending = False
+    warnings = [*recovered, *p.warnings]
+    try:
+        _stage("after_commit")
+        warnings += _finish(root, tx.folder, tx.journal)
+        pending = tx.folder.exists()
+    except Exception as exc:  # 커밋 뒤: 성공이다. 마무리는 다음 잠금에서
+        log.warning("승격 마무리가 남았다 (%s): %s", tx.folder.name, exc)
+        pending = True
+    return {"path": p.path, "id": p.id, "cleanup_pending": pending, "warnings": warnings}
 
 
 class _Tx:
@@ -789,7 +1183,12 @@ class _Tx:
             "replaces": replaces,
             "deletes": [{"path": rel, "sha256": sha} for rel, sha in p.deletes],
             "dirs": dirs,
-            "explore": {"session": p.request.session, "key": p.request.key, "id": p.id},
+            "explore": {
+                "session": p.request.session,
+                "key": p.request.key,
+                "id": p.id,
+                **({"adopted": p.adopted} if p.adopted is not None else {}),
+            },
         }
         body = json.dumps(self.journal, ensure_ascii=False, indent=1).encode("utf-8")
         tmp = self.folder / f"{JOURNAL}.tmp"
@@ -902,7 +1301,14 @@ def _finish(root: Path, folder: Path, journal: Mapping[str, Any]) -> list[str]:
             parent.rmdir()  # 빈 targets/<키>/ 폴더
     _stage("before_explore")
     explore = journal.get("explore") or {}
-    done = _mark_promoted(root, str(explore["session"]), str(explore["key"]), str(explore["id"]))
+    adopted = explore.get("adopted")
+    done = _mark_promoted(
+        root,
+        str(explore["session"]),
+        str(explore["key"]),
+        str(explore["id"]),
+        adopted if isinstance(adopted, dict) else None,
+    )
     if done is not None:
         warnings.append(done)
         log.warning("%s", done)
@@ -915,9 +1321,11 @@ def _finish(root: Path, folder: Path, journal: Mapping[str, Any]) -> list[str]:
     return warnings
 
 
-def _mark_promoted(root: Path, session: str, key: str, new_id: str) -> str | None:
+def _mark_promoted(
+    root: Path, session: str, key: str, new_id: str, adopted: Mapping[str, Any] | None = None
+) -> str | None:
     """`explore.json` `promoted[키] = ID`. 이미 같으면 그대로. 다른 ID가 있으면 덮지 않고 경고
-    글."""
+    글. `adopted`를 주면 `adopted[키]`도 그 기록으로 바꾼다 (UX15 자동 반영)."""
     rel = f"{_session_rel(session)}/{EXPLORE_FILE}"
     path = _plain(root, rel)
     raw = _read(root, rel)
@@ -932,14 +1340,18 @@ def _mark_promoted(root: Path, session: str, key: str, new_id: str) -> str | Non
     promoted = doc.get("promoted")
     if not isinstance(promoted, dict):
         promoted = {}
-    if promoted.get(key) == new_id:
+    records = doc.get("adopted")
+    records = records if isinstance(records, dict) else {}
+    if promoted.get(key) == new_id and (adopted is None or records.get(key) == dict(adopted)):
         return None
-    if key in promoted:
+    if key in promoted and promoted[key] != new_id:
         return (
             f"'{rel}'에 후보 '{key}'이(가) 이미 '{promoted[key]}'(으)로 기록돼 있어 덮지 않았다 "
             "(저널 유지)"
         )
     doc["promoted"] = {**promoted, key: new_id}
+    if adopted is not None:
+        doc["adopted"] = {**records, key: dict(adopted)}
     before = sha256_of(raw)
 
     def unchanged() -> None:

@@ -9,6 +9,7 @@ screens를 막은 정책을 그 길로 돌아가지 않게. `screens/_explored/`
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final
@@ -23,7 +24,9 @@ from kookabug_daemon.protocol import InvalidParams, RequestFailed
 from kookabug_daemon.targets import require_platform
 from kookabug_daemon.watch import walk
 
-__all__ = ["METHODS", "in_screens"]
+__all__ = ["METHODS", "evaluator_of", "in_screens", "shot_diff"]
+
+log = logging.getLogger(__name__)
 
 
 def in_screens(rel: str) -> bool:
@@ -128,7 +131,8 @@ def _frame(call: Call) -> EditorFrame:
 
 
 def _save(call: Call) -> dict[str, Any]:
-    from kookabug_daemon.screen_save import add_moves, relocate, save
+    from kookabug_daemon.screen_adopt import adopt_session
+    from kookabug_daemon.screen_save import add_moves, relocate, retarget, save
 
     if call.principal.kind != "agent":
         raise RequestFailed("agent_only", "화면 지도 저장은 에이전트 탐색 세션만 한다")
@@ -162,6 +166,13 @@ def _save(call: Call) -> dict[str, Any]:
         if card is None:
             failed.append((source, fixed))
     session.add_pending([*later, *failed])
+    # UX15 E: 이 정지 화면에 도착한 최근 이동이 덜 구체적인 화면으로 잡혀 있으면 도착을 고친다
+    try:
+        retargeted = retarget(call.daemon, session, key, str(call.params["frame_id"]))
+    except RequestFailed:
+        retargeted = []
+    if retargeted:
+        result["retargeted"] = retargeted
     # UX12 1a: 이 화면(팝업 등)이 더 구체적이고 최근 이동의 입력 직전 프레임에서 맞으면, 그 입력은
     # 이 화면 위에서 한 것이다 — 배경 카드에 잘못 남은 이동을 이 카드로 옮긴다
     try:
@@ -175,6 +186,14 @@ def _save(call: Call) -> dict[str, Any]:
     session.move_to(("explored", key))
     if session.first is None and call.params.get("of") is None:
         session.first = key  # 출발 화면 (UX11 A4 — 끊긴 화면 목록에서 뺀다)
+    # UX15 A2: 저장하면 바로 확정 지도에 반영 (실패해도 저장은 성공 — 후보는 확인 전에 남는다)
+    try:
+        adopted = adopt_session(call.daemon, session.id, force=True)
+    except Exception:
+        log.exception("화면 자동 반영 실패 (저장은 됐다)")
+        adopted = []
+    if adopted:
+        result["adopted"] = adopted
     _note_job_screen(call, session, key, result)
     call.daemon.explore.changed()
     if failed:
@@ -225,11 +244,16 @@ def _link(call: Call) -> dict[str, Any]:
 
     if call.principal.kind != "agent":
         raise RequestFailed("agent_only", "화면 지도 잇기는 에이전트 탐색 세션만 한다")
+    # 끝낸 직후에도 (kb_explore_end가 알려 준 끊긴 화면을 잇게) 이 연결의 마지막 세션에 잇는다
+    from kookabug_daemon.screen_adopt import adopt_session
     from kookabug_daemon.screen_save import disconnected
 
-    # 끝낸 직후에도 (kb_explore_end가 알려 준 끊긴 화면을 잇게) 이 연결의 마지막 세션에 잇는다
     session = call.daemon.explore.linkable(call.connection)
     result = link(call.daemon, session, call.params)
+    try:
+        adopt_session(call.daemon, session.id, force=True)  # UX15 A2: 이은 이동도 지도에 바로
+    except Exception:
+        log.exception("화면 자동 반영 실패 (잇기는 됐다)")
     call.daemon.explore.changed()
     result["disconnected"] = disconnected(call.daemon.root, session.id, session.first)
     return result
@@ -299,8 +323,14 @@ def _shrink(data: bytes) -> bytes:
 
 def _map(call: Call) -> dict[str, Any]:
     from kookabug_core.screen_map import build_map
+    from kookabug_daemon.screen_adopt import adopt_backlog
 
     root = call.daemon.root
+    # UX15 A3: 정책이 켜진 워크스페이스의 아직 반영 안 된 후보(옛 세션 포함)를 세션 순서대로 반영
+    try:
+        adopt_backlog(call.daemon)
+    except Exception:  # 반영 실패가 지도 보기를 막지 않는다
+        log.exception("화면 자동 반영(쌓인 후보) 실패")
     sessions = call.daemon.explore.listing(Workspace.open(root))
     return build_map(root, sessions=sessions, thumb=_thumb(call))
 
@@ -343,12 +373,16 @@ def _check(call: Call) -> dict[str, Any]:
 
 
 def _evaluator(call: Call) -> Any:
+    return evaluator_of(call.daemon)
+
+
+def evaluator_of(daemon: Any) -> Any:
     """(화면, 대표 스크린샷 경로, 기록 크기) → 판정 상태(못 하면 None). 플랫폼이 없으면 예외."""
     from kookabug_core.screens import ScreenDef
     from kookabug_daemon.screen_save import _loader, _reader  # pyright: ignore[reportPrivateUsage]
 
-    root: Path = call.daemon.root
-    load, reader = _loader(root), _reader(call.daemon)
+    root: Path = daemon.root
+    load, reader = _loader(root), _reader(daemon)
 
     def evaluate(screen: ScreenDef, shot_rel: str, size: tuple[int, int]) -> str | None:
         from kookabug_platform.screens import evaluate_screen
@@ -370,6 +404,10 @@ SAME_DIFF: Final = 0.005
 """축소 이미지에서 다른 픽셀 비율이 이 이하일 때만 같은 화면 제안 (UX12 검수 1 High 1 — 같은 틀의
 다른 팝업은 제목·본문 글자만큼 다르다. 예제 로그인 실패·점검 안내 ≈ 2%)."""
 SAME_DELTA: Final = 24
+
+
+def shot_diff(root: Path, a: str, b: str) -> float | None:
+    return _shot_diff(root, a, b)
 
 
 def _shot_diff(root: Path, a: str, b: str) -> float | None:

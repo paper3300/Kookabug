@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Final, Literal
 
 from kookabug_core.engine.debug import Breakpoint
+from kookabug_core.known_games import KnownGame
 from kookabug_core.schema import check_shape
 from kookabug_core.win import ProcessId
 
@@ -281,6 +282,11 @@ class RunSpec:
     `forbidden.judge`를 부른다. 사람·검증 실행에는 없다."""
     attach: AttachSpec | None = None
     """붙여 실행 (UX7 D): 켜져 있는 게임 창·시작 노드. 있으면 `source`는 `agent_attach`다."""
+    games: tuple[KnownGame, ...] = ()
+    """daemon이 기억하는 게임 (UX13 B1): 같은 실행 파일을 띄우기 직전에 끝낸다."""
+    keep_game: bool = False
+    """UX16 E1: 실행이 끝나도 이 실행이 띄운 게임을 끄지 않는다 — runner는 띄울 때 `game.kept`
+    이벤트를 남기고, 감독자는 실행 Job을 정리하지 않고 넘긴다 (daemon이 부른 주체의 게임으로)."""
 
     @classmethod
     def from_json(cls, data: Any) -> RunSpec:
@@ -344,6 +350,8 @@ class RunSpec:
                 None if spec.get("forbidden") is None else tuple(dict(i) for i in spec["forbidden"])
             ),
             attach=None if spec.get("attach") is None else AttachSpec.from_json(spec["attach"]),
+            games=tuple(KnownGame.from_json(g) for g in spec.get("games", ())),
+            keep_game=bool(spec.get("keep_game", False)),
             **optional,
         )
 
@@ -396,4 +404,6 @@ class RunSpec:
             **({} if self.job is None else {"job": self.job}),
             **({} if self.forbidden is None else {"forbidden": [dict(i) for i in self.forbidden]}),
             **({} if self.attach is None else {"attach": self.attach.to_json()}),
+            **({"games": [g.to_json() for g in self.games]} if self.games else {}),
+            **({"keep_game": True} if self.keep_game else {}),
         }

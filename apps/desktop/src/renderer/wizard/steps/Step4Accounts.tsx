@@ -4,12 +4,12 @@
 // 값은 두 길로만 들어간다: 녹화 중 비밀번호 칸(`secrets.create`, 녹화 스텝의 메모리 원문 — M4)과, 이 화면의 가린 입력 칸
 // (`app.secretSet` → 주 프로세스가 `kookabug secret set`의 표준 입력으로만 넘긴다, UX5). 둘 다 Windows 자격 증명 관리자에만
 // 쓰고 daemon RPC·wizard.json·미지수·보고·로그에는 값이 없다. 등록이 끝나면 입력 칸을 비운다.
-// 질문에서 열었으면 제안된 키를 모두 등록한 뒤 그 질문을 답함으로 남긴다(`unknowns.answer` — daemon이 키가 등록됐는지 보고
-// 키 이름만 담은 고정 글을 남긴다)
+// 질문에서 열었으면 제안된 키를 등록한 뒤 그 질문을 답함으로 남긴다(`unknowns.answer` — daemon이 필수 키가 등록됐는지 보고
+// 키 이름만 담은 고정 글을 남긴다). 선택 키(UX13 `optional_keys`)는 비워 두면 등록하지 않는다
 import { useEffect, useState } from "react";
 import { reloadReports } from "../../reports/reportsStore";
 import { client, toRpcError } from "../../rpc/client";
-import { askReady, registerAsk, secretInputOk } from "../credential";
+import { askReady, isOptionalKey, isRenewKey, registerAsk, secretInputOk } from "../credential";
 import { StepShell } from "../Wizard";
 import { setSummary, useWizard } from "../wizardStore";
 import { appErrorText } from "./Step1Project";
@@ -68,6 +68,8 @@ export function Step4Accounts() {
   const registerAsked = async (): Promise<boolean> => {
     if (credential === null) return false;
     setError(null);
+    // 비운 선택 키는 등록하지 않는다 (UX13)
+    const used = credential.keys.filter((k) => (values[k] ?? "") !== "" || (keys ?? []).includes(k)).length;
     try {
       await registerAsk(credential, values, keys ?? [], {
         register,
@@ -79,7 +81,7 @@ export function Step4Accounts() {
       await load();
       return false;
     }
-    setSummary(4, `계정 키 ${credential.keys.length}개 등록`);
+    setSummary(4, `계정 키 ${used}개 등록`);
     void reloadReports();
     return true;
   };
@@ -127,17 +129,27 @@ export function Step4Accounts() {
             </span>
           </div>
           {credential.keys.map((k) => (
-            <label key={k} className={css.row} data-secret-key={k}>
+            <label key={k} className={css.row} data-secret-key={k} data-optional={isOptionalKey(credential, k) || undefined}>
               <span className={`${css.rowText} ${css.mono}`}>
                 {k}
-                {keys?.includes(k) === true && <span className={css.tag}>저장됨</span>}
+                {keys?.includes(k) === true && !isRenewKey(credential, k) && <span className={css.tag}>저장됨</span>}
+                {isRenewKey(credential, k) && <span className={css.tag}>새 값 필요 — 저장된 값은 쓸 수 없어요</span>}
+                {isOptionalKey(credential, k) && keys?.includes(k) !== true && <span className={css.tag}>선택 — 없으면 비워 두세요</span>}
               </span>
               <input
                 className={css.input}
                 type="password"
                 autoComplete="off"
                 aria-label={`값: ${k}`}
-                placeholder={keys?.includes(k) === true ? "비워 두면 그대로" : "값"}
+                placeholder={
+                  isRenewKey(credential, k)
+                    ? "새 값"
+                    : keys?.includes(k) === true
+                      ? "비워 두면 그대로"
+                      : isOptionalKey(credential, k)
+                        ? "선택 (비워 두면 등록 안 함)"
+                        : "값"
+                }
                 value={values[k] ?? ""}
                 disabled={busy}
                 onChange={(e) => setValues((cur) => ({ ...cur, [k]: e.target.value }))}

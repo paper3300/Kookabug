@@ -20,6 +20,8 @@ export type Event =
   | WorkerExitEvent
   | CheatCallEvent
   | WindowChangedEvent
+  | GameKeptEvent
+  | ForeignGameProcessEvent
   | RunEndEvent;
 /**
  * 실행 ID: 소문자·숫자 8자
@@ -450,6 +452,40 @@ export interface WindowChangedEvent {
   run: RunId;
   seq: Seq;
   step: StepId;
+  t: Timestamp;
+}
+/**
+ * UX16 E1: keep_game 실행이 게임을 띄웠다 — 실행이 끝나도 끄지 않고 실행을 부른 주체의 게임으로 넘긴다 (그래프의 게임 종료 노드가 끄면 그대로 끝난다)
+ */
+export interface GameKeptEvent {
+  /**
+   * 프로세스 생성 시각 (FILETIME 10진, 모르면 빈 글)
+   */
+  created: string;
+  event: "game.kept";
+  executable: string;
+  /**
+   * 이 게임만의 이름 있는 Job (실행 Job 밖 — daemon이 이름으로 열어 이어받는다). 빠져나가기를 못 했으면 없다
+   */
+  job?: string;
+  pid: number;
+  run: RunId;
+  seq: Seq;
+  step: StepId;
+  t: Timestamp;
+}
+/**
+ * UX16 F1: 실행 중 게임 설정의 실행 파일과 같은 경로의 프로세스가 새로 떴다 — 이 실행·Kookabug이 기억하는 게임이 아니다(다른 작업·사람). 끄지 않는다
+ */
+export interface ForeignGameProcessEvent {
+  /**
+   * 본 시각 (로컬 hh:mm:ss)
+   */
+  at: string;
+  event: "foreign_game_process";
+  pid: number;
+  run: RunId;
+  seq: Seq;
   t: Timestamp;
 }
 /**

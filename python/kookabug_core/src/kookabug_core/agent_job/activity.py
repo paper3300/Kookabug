@@ -66,6 +66,13 @@ def short_target(method: str, params: Mapping[str, Any], arg: str = "") -> str:
     """활동 한 줄의 대상. 정해 둔 키의 짧은 글 하나, 아니면 빈 글."""
     if method in _WINDOW_METHODS:
         value: Any = params.get("window", arg)
+    elif method == "test_account.create":
+        # UX14 B3: 만든 키 이름만 (값은 남기지 않는다), 바꿨으면 "(바꿈)"
+        raw = params.get("keys")
+        keys = [k.get("key") for k in raw if isinstance(k, dict)] if isinstance(raw, list) else []
+        value = ", ".join(k for k in keys if isinstance(k, str))
+        if value and params.get("replace") is True:
+            value += " (바꿈)"
     elif method in _SOURCE_METHODS:
         # UX2 A: 원본 읽기는 `원본id:상대경로`
         source = params.get("source")

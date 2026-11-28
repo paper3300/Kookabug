@@ -48,7 +48,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Final, Literal
 
@@ -196,6 +196,10 @@ class ExecOptions:
     """Agent가 시작한 실행의 금지 동작 판정 (M8 3.7·R6 — `Runtime.input_guard`)."""
     attach: AttachStart | None = None
     """붙여 실행 (UX7 D)."""
+    before_launch: Callable[[str], Sequence[str]] | None = None
+    """게임을 띄우기 직전 기억한 같은 게임 정리 (UX13 B1 — `Runtime.before_launch`)."""
+    after_launch: Callable[[ProcessRef, str, str], None] | None = None
+    """게임을 띄운 직후 (UX16 E1 — `Runtime.after_launch`)."""
 
 
 @dataclass(frozen=True)
@@ -335,6 +339,8 @@ class Executor:
             on_observed=self.on_observed,
             judge_env=self.judge_env,
             input_guard=options.input_guard,
+            before_launch=options.before_launch,
+            after_launch=options.after_launch,
         )
         policy = run_record_policy(program, root, options.record_override)
         recorder.redact_secrets = policy.redact_secrets

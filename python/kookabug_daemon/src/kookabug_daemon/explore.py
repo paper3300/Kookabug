@@ -23,6 +23,7 @@ import json
 import os
 import secrets as random
 import threading
+import time
 import unicodedata
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -54,6 +55,10 @@ __all__ = [
 
 DEFAULT_MAX_STEPS: Final = 200
 FORMAT: Final = "kookabug.explore/0"
+IMPLICIT_MAX_STEPS: Final = 1000
+"""UX16 D1: 자동으로 연 탐색 세션의 스텝 예산 (넉넉히 — 대화 작업의 자유 조작)."""
+IMPLICIT_IDLE_S: Final = 15 * 60.0
+"""자동으로 연 탐색 세션은 이만큼 걸음이 없으면 닫는다 (다음 걸음이 새로 연다)."""
 
 
 def _now() -> str:
@@ -154,6 +159,9 @@ class RecordedMove:
     """이 기록이 카드에 새로 더한 이동인가 (이미 같은 이동이 있었으면 옮길 때 지우지 않는다)."""
     target: str | None = None
     """새 카드에 이미 더했지만 출발 카드에서 빼지 못한 경우 그 카드 키 (다음 저장 때 빼기만)."""
+    arrival: str | None = None
+    """도착 정지 화면 ID (UX15 E). 그 정지 화면으로 더 구체적인 화면을 저장하면 이 이동의 도착을
+    그 화면으로 고친다 — 도착 때 그 화면 카드가 아직 없어 덜 구체적인 화면으로 잡힌 이동."""
 
 
 @dataclass
@@ -190,6 +198,29 @@ class ExploreSession:
     남긴다."""
     recorded: list[RecordedMove] = field(default_factory=list[RecordedMove])
     """UX12 1a: 최근 자동 기록 이동 (`RECORDED_KEEP`개까지)."""
+    implicit: bool = False
+    """UX16 D1: 세션 없이 걸어 자동으로 연 세션 (`kb_explore_start`가 닫고 새로 연다)."""
+    touched: float = field(default_factory=time.monotonic)
+    """마지막 걸음 시각 (단조 시계) — 자동 세션의 한동안 걸음 없음 판단."""
+    replaced: dict[str, str] | None = None
+    """이 자동 세션을 열면서 닫은 지난 자동 세션 `{id, reason: budget|idle}` (걸음 결과 안내)."""
+
+    def touch(self) -> None:
+        with self.budget:
+            self.touched = time.monotonic()
+
+    def idle(self, now: float | None = None) -> bool:
+        """자동 세션이 `IMPLICIT_IDLE_S` 동안 걸음이 없었다 (직접 연 세션은 늘 False)."""
+        if not self.implicit:
+            return False
+        with self.budget:
+            touched = self.touched
+        return (time.monotonic() if now is None else now) - touched >= IMPLICIT_IDLE_S
+
+    def spent(self) -> bool:
+        """스텝 예산을 다 썼다 (확정한 스텝만 — 판정 중인 예약은 세지 않는다)."""
+        with self.budget:
+            return self.steps >= self.max_steps
 
     def note_move(self, item: RecordedMove) -> None:
         with self.budget:
@@ -253,6 +284,8 @@ class ExploreSession:
             body["goal"] = self.goal
         if self.window:
             body["window"] = self.window
+        if self.implicit:
+            body["implicit"] = True
         return body
 
 
@@ -262,15 +295,20 @@ type ScopeEnded = Callable[[int, str, str], None]
 
 class StepReservation:
     """control 호출 하나가 쥔 예산 한 칸 (B3 Mid 2). 제어 실행에 들어가면 `commit`(스텝 하나),
-    판정 거부·사람 거부·시작 실패면 `release`(되돌림). 둘 다 한 번만 효과가 있다."""
+    판정 거부·사람 거부·시작 실패면 `release`(되돌림). 둘 다 한 번만 효과가 있다.
+    `charged`가 False면 칸을 쓰지 않고 세션만 가리킨다 (UX16 검수 1 Mid — 자동 세션에서의
+    `kb_input_*`: 예산은 쓰지 않지만 "이 탐색 동안 허용" 범위·지금 화면 잊기에 세션이 필요하다)."""
 
-    def __init__(self, owner: ExploreSessions, session: ExploreSession) -> None:
+    def __init__(
+        self, owner: ExploreSessions, session: ExploreSession, *, charged: bool = True
+    ) -> None:
         self._owner = owner
         self.session = session
+        self.charged = charged
         self._done = False
 
     def commit(self) -> None:
-        if self._take():
+        if self._take() and self.charged:
             self._owner.count_step(self.session)
 
     def release(self) -> None:
@@ -281,7 +319,8 @@ class StepReservation:
             if self._done:
                 return False
             self._done = True
-            self.session.reserved -= 1
+            if self.charged:
+                self.session.reserved -= 1
             return True
 
 
@@ -310,6 +349,8 @@ class ExploreSessions:
         goal: str | None,
         window: str | None,
         max_steps: int,
+        *,
+        implicit: bool = False,
     ) -> ExploreSession:
         # 잠금 순서: screens.lock → 세션 표 잠금 (explore.json 쓰기도 승격과 같은 잠금 안)
         with write_lock(self.root), self._lock:
@@ -335,6 +376,7 @@ class ExploreSessions:
                 max_steps,
                 _now(),
                 folder,
+                implicit=implicit,
             )
             try:
                 folder.mkdir(parents=True, exist_ok=False)
@@ -361,6 +403,60 @@ class ExploreSessions:
             self._write(session, "ended", _now())
         self._changed()
         return session
+
+    def reusable(self, connection: int) -> tuple[ExploreSession | None, dict[str, str] | None]:
+        """입력 걸음이 쓸 그 연결의 지금 세션. 걸음이 한동안 없었거나(`idle`) 스텝 예산을 다 쓴
+        (`budget`, UX16 검수 1 Mid — 거부하지 않는다) 자동 세션은 닫는다. (지금 세션, 닫은 자동
+        세션 `{id, reason}`)."""
+        closed: dict[str, str] | None = None
+        current = self.get(connection)
+        if current is not None and current.implicit:
+            reason = "idle" if current.idle() else "budget" if current.spent() else None
+            if reason is not None and self.end(connection, reason) is current:
+                closed = {"id": current.id, "reason": reason}
+        return self.get(connection), closed
+
+    def open_implicit(
+        self,
+        connection: int,
+        agent_id: str,
+        client: str,
+        window: str | None,
+        *,
+        replaced: dict[str, str] | None = None,
+    ) -> tuple[ExploreSession, bool]:
+        """UX16 D1: 그 연결의 지금 세션, 없으면 자동 기록 세션을 연다. (세션, 이번에 열었나).
+        걸음이 한동안 없었거나 예산을 다 쓴 자동 세션은 닫고 새로 연다 (막히는 호출 — 스레드에서).
+        `replaced`는 호출자가 먼저 닫은 자동 세션 (`reusable`)."""
+        session, closed = self.reusable(connection)
+        if session is not None:
+            return session, False
+        stamp = datetime.now().strftime("%H:%M")
+        try:
+            opened = self.start(
+                connection,
+                agent_id,
+                client,
+                f"자동 기록 {stamp}",
+                None,
+                window,
+                IMPLICIT_MAX_STEPS,
+                implicit=True,
+            )
+        except RequestFailed as exc:
+            if exc.code != "explore_active":
+                raise
+            # 같은 연결의 다른 걸음이 먼저 열었다
+            return self.require(connection), False
+        opened.replaced = closed or replaced
+        return opened, True
+
+    def end_implicit(self, connection: int, reason: str = "replaced") -> ExploreSession | None:
+        """그 연결의 자동 세션을 닫는다 (`kb_explore_start` 앞 — 직접 연 세션은 그대로)."""
+        session = self.get(connection)
+        if session is None or not session.implicit:
+            return None
+        return self.end(connection, reason)
 
     def get(self, connection: int) -> ExploreSession | None:
         with self._lock:
@@ -393,21 +489,37 @@ class ExploreSessions:
         with self._lock:
             return {s.id for s in self._active.values()}
 
+    def active_agents(self) -> set[str]:
+        """탐색 세션이 열린 Agent ID들 (UX13 B1 — 그 Agent의 게임은 쓰는 중). 한동안 걸음이 없던
+        자동 세션(UX16 D1)은 쓰는 중으로 보지 않는다 (닫기는 다음 걸음·연결 끊김이 한다)."""
+        now = time.monotonic()
+        with self._lock:
+            return {s.agent_id for s in self._active.values() if not s.idle(now)}
+
     # ------------------------------------------------------------ 예산 (스텝)
 
-    def reserve(self, connection: int) -> StepReservation | None:
+    def reserve(self, connection: int, *, input_tool: bool = False) -> StepReservation | None:
         """판정(사람 확인) **전에** 예산 한 칸을 예약한다 (B3 Mid 2). 세션의 예산 잠금 안에서
         `steps + reserved < max_steps`일 때만 — 승인 대기 중인 요청 여럿이 예산을 넘지 못한다.
-        다 썼으면 `explore_budget_exhausted`(세션은 그대로). 세션이 없으면 None."""
+        다 썼으면 `explore_budget_exhausted`(세션은 그대로). 세션이 없으면 None.
+
+        `input_tool`(`kb_input_*`, UX16 검수 1 Mid): 자동 세션의 예산은 쓰지 않는다 (대화 Agent의
+        입력 도구가 자동 세션 예산에 막히지 않게 — 칸을 쓰지 않는 예약). 직접 연 세션은 그대로."""
         session = self.get(connection)
         if session is None:
             return None
+        if input_tool and session.implicit:
+            return StepReservation(self, session, charged=False)
         with session.budget:
             if session.steps + session.reserved >= session.max_steps:
-                raise RequestFailed(
-                    "explore_budget_exhausted",
-                    f"탐색 스텝 예산 {session.max_steps}을(를) 다 썼다 (kb_explore_end 뒤 새 세션)",
+                text = (
+                    f"자동 기록 탐색 세션 {session.id}의 스텝 예산 {session.max_steps}을(를) 다 "
+                    "썼다 — 다음 kb_explore_step이 이 자동 세션을 닫고 새로 연다"
+                    if session.implicit
+                    else f"탐색 스텝 예산 {session.max_steps}을(를) 다 썼다 (kb_explore_end 뒤 새 "
+                    "세션)"
                 )
+                raise RequestFailed("explore_budget_exhausted", text)
             session.reserved += 1
         return StepReservation(self, session)
 
@@ -457,6 +569,8 @@ class ExploreSessions:
         old = _read_json(path)
         if old is not None and isinstance(old.get("promoted"), dict):
             body["promoted"] = old["promoted"]  # 승격 기록(사람)은 지우지 않는다
+        if old is not None and isinstance(old.get("adopted"), dict):
+            body["adopted"] = old["adopted"]  # 자동 반영 기록 (UX15)
         try:
             write_atomic(path, json.dumps(body, ensure_ascii=False, indent=1).encode("utf-8"))
         except DocumentError as exc:

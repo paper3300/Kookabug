@@ -149,18 +149,21 @@ export function bounds(points: Iterable<Point>): { width: number; height: number
   return { width, height };
 }
 
-/** 간선 경로와 이름표 자리 */
-export function edgePath(from: Point, to: Point): { d: string; label: Point } {
+/** 간선 경로와 이름표 자리. `bend`(px)는 반대 방향 선과 겹치지 않게 세로로 휘는 양 (UX15 D) */
+export function edgePath(from: Point, to: Point, bend = 0): { d: string; label: Point } {
   const sx = from.x + CARD_W;
   const sy = from.y + CARD_H / 2;
   const tx = to.x;
   const ty = to.y + CARD_H / 2;
   if (tx >= sx) {
     const mid = (sx + tx) / 2;
-    return { d: `M${sx} ${sy} C${mid} ${sy} ${mid} ${ty} ${tx} ${ty}`, label: { x: mid, y: (sy + ty) / 2 } };
+    return {
+      d: `M${sx} ${sy} C${mid} ${sy + bend} ${mid} ${ty + bend} ${tx} ${ty}`,
+      label: { x: mid, y: (sy + ty) / 2 + bend * 0.75 },
+    };
   }
   // 대상이 왼쪽(되돌아가는 이동): 두 카드 아래로 돌아 들어간다
-  const low = Math.max(from.y, to.y) + CARD_H + ROW_GAP / 2;
+  const low = Math.max(from.y, to.y) + CARD_H + ROW_GAP / 2 + bend;
   const d = `M${sx} ${sy} C${sx + 60} ${sy} ${sx + 60} ${low} ${(sx + tx) / 2} ${low} S${tx - 60} ${ty} ${tx} ${ty}`;
   return { d, label: { x: (sx + tx) / 2, y: low } };
 }

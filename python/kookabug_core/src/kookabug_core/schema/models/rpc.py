@@ -336,6 +336,25 @@ class ForbiddenItem(BaseModel):
     value: Annotated[str, Field(min_length=1)]
 
 
+class Game(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    created: Annotated[str, Field(description="프로세스 생성 시각 (FILETIME 10진, 모르면 빈 글)")]
+    executable: Annotated[str, Field(min_length=1)]
+    in_use: bool | None = None
+    job: Annotated[
+        str | None,
+        Field(
+            description="이 게임만의 이름 있는 Job (런처가 띄운 아래 프로세스까지)", min_length=1
+        ),
+    ] = None
+    owner: Annotated[
+        str, Field(description="주체 키: human · agent:<id> · job:<작업>", min_length=1)
+    ]
+    pid: Annotated[int, Field(ge=1, le=9007199254740991)]
+
+
 class Overlay(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -591,6 +610,10 @@ class CtxInputTypeTextParams(BaseModel):
         extra="forbid",
     )
     invoke: InvokeId
+    method: Annotated[
+        Literal["keys", "unicode"] | None,
+        Field(description="UX16: unicode(기본) 또는 keys(글자마다 가상 키)"),
+    ] = None
     text: WireValue
 
 
@@ -668,6 +691,10 @@ class CtxProcessLaunchParams(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    allow_multiple: Annotated[
+        bool | None,
+        Field(description="UX13 B2: 기억한 같은 게임을 끝내지 않고 하나 더 띄운다. 없으면 false"),
+    ] = None
     args: list[str]
     cwd: str | None
     invoke: InvokeId
@@ -983,6 +1010,12 @@ class RunSpec(BaseModel):
     frame_output_refs: Annotated[
         int | None, Field(description="스텝 출력으로 나간 캡처를 남기는 개수. 없으면 32", ge=0)
     ] = None
+    games: Annotated[
+        list[Game] | None,
+        Field(
+            description="UX13 B1: daemon이 기억하는 게임(앱·Agent·작업이 띄운 것). 실행이 같은 실행 파일을 띄우기 직전에 끝낸다(allow_multiple이면 그대로). in_use면 끄지 않고 game_in_use. 없으면 빈 목록"
+        ),
+    ] = None
     graph: Annotated[str, Field(description="실행할 테스트 그래프 (워크스페이스 기준 경로)")]
     graph_value: Annotated[
         dict[str, Any] | None,
@@ -997,6 +1030,12 @@ class RunSpec(BaseModel):
             description="감독자가 만든 실행 Job 이름. runner는 어떤 자식도 띄우기 전에 자기를 넣는다"
         ),
     ]
+    keep_game: Annotated[
+        bool | None,
+        Field(
+            description="UX16 E1: 실행이 끝나도 이 실행이 띄운 게임을 끄지 않는다 (runner는 띄울 때 game.kept 이벤트, 감독자는 실행 Job을 정리하지 않고 넘긴다). 없으면 false"
+        ),
+    ] = None
     overlay: Annotated[
         dict[str, Overlay] | None,
         Field(

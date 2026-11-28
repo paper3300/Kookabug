@@ -257,6 +257,8 @@ METHOD_TOOLS: Final[dict[str, str]] = {
     "question.wait": "kb_question_wait",
     "job.progress": "kb_job_progress",
     "wiki.read": "kb_wiki_read",
+    # UX14: 테스트 계정 값 만들기 (비밀값에 저장, 정책 automation.test_accounts.self_create)
+    "test_account.create": "kb_test_account_create",
 }
 
 AGENT_DENIED: Final = frozenset(

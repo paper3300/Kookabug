@@ -113,7 +113,14 @@ def graph_for(root: Any, method: str, params: Mapping[str, Any], window: str) ->
         if (text is None) == (secret is None):
             raise RequestFailed("target_invalid", "text와 secret 중 하나만 준다")
         value: Any = {"$secret": str(secret)} if secret is not None else str(text)
-        node = _node("core.input.type_text", "글자 입력", {"text": value}, "done")
+        inputs: dict[str, Any] = {"text": value}
+        method = params.get("method", "unicode")
+        if method not in ("unicode", "keys"):
+            raise RequestFailed("target_invalid", "method는 unicode·keys 중 하나다")
+        if method == "keys":
+            # UX16 B: 글자마다 가상 키 (게임 콘솔처럼 글자 입력을 안 받는 칸)
+            inputs["method"] = "keys"
+        node = _node("core.input.type_text", "글자 입력", inputs, "done")
         title = "글자 입력"
         if params.get("select_all") is True:
             # 클릭+입력 한 걸음 (UX8 C): 칸 글자를 전부 고른 뒤 입력 — 같은 제어 실행 안에서
@@ -275,10 +282,13 @@ async def click_then_type(
     target: InputTarget,
     click: tuple[Mapping[str, Any], dict[str, Any]],
     typed: tuple[Mapping[str, Any], dict[str, Any]],
+    *,
+    grant: list[Any] | None = None,
 ) -> dict[str, Any]:
     """클릭+입력 한 걸음 (UX8 C): 클릭 제어 실행 → (같은 판정으로) 입력 제어 실행. 클릭이 pass가
-    아니면 입력하지 않는다. 돌려주는 것은 마지막 제어 실행 결과."""
-    grant: list[Any] = []
+    아니면 입력하지 않는다. 돌려주는 것은 마지막 제어 실행 결과. `grant`에 판정이 이미 있으면 그
+    판정을 쓴다 (탐색 걸음이 자동 세션을 열기 전에 판정한 경우)."""
+    grant = [] if grant is None else grant
     clicked = await send_input(call, "control.click", click[0], target, click[1], grant=grant)
     if clicked["verdict"] != "pass":
         return clicked
@@ -294,7 +304,7 @@ def split_click_type(params: Mapping[str, Any]) -> tuple[dict[str, Any], dict[st
             raise RequestFailed("target_invalid", "select_all은 text·secret과 함께 준다")
         return None
     click = {k: params[k] for k in ("point", "target", "button", "count") if k in params}
-    typed = {k: params[k] for k in ("text", "secret", "select_all") if k in params}
+    typed = {k: params[k] for k in ("text", "secret", "select_all", "method") if k in params}
     return click, typed
 
 
@@ -317,7 +327,14 @@ async def send_input(
     # 탐색 세션 스텝 예산: 판정(사람 확인) **전에** 한 칸 예약 (M7 3.4, B3 Mid 2). 제어 실행에
     # 들어가면 스텝으로 확정, 판정 거부·사람 거부·취소·시작 실패면 되돌린다
     # (세션 잠금은 저장 게시 동안 쥐어질 수 있어 이벤트 루프 밖에서)
-    step = await asyncio.to_thread(call.daemon.explore.reserve, call.connection)
+    # `kb_input_*`는 자동 기록 세션(UX16 D1)의 예산을 쓰지 않는다 (UX16 검수 1 Mid)
+    step = await asyncio.to_thread(
+        functools.partial(
+            call.daemon.explore.reserve,
+            call.connection,
+            input_tool=call.method.startswith("control."),
+        )
+    )
     try:
         return await _reserved(call, method, params, target, value, step, grant)
     finally:
@@ -358,6 +375,11 @@ async def _reserved(
     # 다시 한다. 비밀값 입력도 따로 보호 기록을 쓰지 않는다 (UX11 B — 게임 비밀값은 가리지 않음)
     if bindings:
         await asyncio.to_thread(check_agent_input, call.daemon, call.principal, bindings)
+    ime_note: str | None = None
+    if method == "control.type" and params.get("method") == "keys" and bindings:
+        # UX16 2라운드 B: 보내기 직전 대상 창 입력기 상태를 **읽기만** 한다 (바꾸지 않는다). 한글
+        # 모드면 보내기는 하되 결과에 경고 한 줄. 읽지 못하면 조용히 넘어간다
+        ime_note = await asyncio.to_thread(_ime_warning, bindings[0].hwnd)
     # "이 탐색 동안 허용"으로 승인된 입력은 그 세션 동안만 유효하다: 판정 뒤 창 찾기 사이에 세션이
     # 끝났으면 실행하지 않는다 (예약은 finally가 되돌림, B3 검수 Mid 1)
     if authorized.scoped and (
@@ -380,11 +402,29 @@ async def _reserved(
     # 판정을 통과해 제어 실행에 들어갔다: 예약한 칸을 탐색 세션의 스텝 하나로
     if step is not None:
         await asyncio.to_thread(step.commit)
+        if call.method.startswith("control."):
+            # 판별 없는 입력(`kb_input_*`, UX16 검수 1 High): 화면이 바뀌었을 수 있으므로 세션의
+            # 지금 화면을 모름으로 — 다음 걸음이 옛 출발 화면에서 이동을 기록하지 않는다. 도착이
+            # 정해지지 않은 대기 이동도 버린다
+            step.session.move_to(None)
+            step.session.wait_for([])
     outcome = await asyncio.to_thread(manager.wait_outcome, run_id, WAIT_S)
     result = _result(run_id, outcome)
     if result["verdict"] == "pass":
         remember_target(call, target)
+    if ime_note is not None:
+        result["warning"] = ime_note
     return result
+
+
+def _ime_warning(hwnd: int) -> str | None:
+    """대상 창 입력기가 한글 모드면 경고 글 (읽기만 — `kookabug_platform.ime`)."""
+    try:
+        from kookabug_platform.ime import keys_warning
+
+        return keys_warning(hwnd)
+    except Exception:
+        return None
 
 
 async def _launch(call: Call) -> dict[str, Any]:
@@ -393,6 +433,10 @@ async def _launch(call: Call) -> dict[str, Any]:
     game = call.daemon.game
     agent = call.principal.kind == "agent"
     profile = call.params.get("profile")
+    # UX16 F1: 띄우기 전에 이미 떠 있는 같은 실행 파일의 낯선 프로세스 (끄지 않고 알리기만)
+    foreign = await asyncio.to_thread(
+        call.daemon.run_manager.foreign_games, None if profile is None else str(profile)
+    )
     # 사람(앱 마법사)이 띄운 게임이 떠 있으면 Agent는 같은 게임을 또 띄우지 않고 그 게임을 이
     # 주체의 `@game`으로 쓴다 (UX12 2a). 사람 게임은 끄지 않는다 — 이 주체가 전에 띄운 자기 게임만
     # 끝낸다. 판단은 시작 잠금·검증·실행·녹화 검사 안에서 한다 (검수 1 High 4 — 승인 대기 뒤 다시)
@@ -417,6 +461,9 @@ async def _launch(call: Call) -> dict[str, Any]:
         out["reused"] = True
     if replaced is not None:
         out["replaced_pid"] = replaced  # 같은 주체가 전에 띄운 게임을 끝냈다 (UX8 B)
+    others = [p for p in foreign if p not in (pid, replaced)]
+    if others:
+        out["foreign_game_pids"] = others
     return out
 
 

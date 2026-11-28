@@ -93,6 +93,17 @@ def scope_arg(tool: str, arg: str) -> str | None:
     return None
 
 
+def session_scopable(tool: str, session: ExploreSession) -> bool:
+    """그 세션에서 이 도구에 "이 탐색 동안 허용"을 줄 수 있나. 자동 기록 세션(UX16 D1)에서는
+    `kb_input_*`(control 도구 중 `kb_explore_step` 말고)에 주지 않는다 — `kb_input_*`는 자동 세션
+    예산을 쓰지 않아 범위가 예산으로 끝나지 않는다 (UX16 검수 2 Mid 2). `kb_explore_step`의 범위는
+    자동 세션에서도 그대로(예산·세션 끝으로 끝남)."""
+    if not session.implicit:
+        return True
+    info = TOOLS.get(tool)
+    return info is None or info.toolset != "control" or tool == "kb_explore_step"
+
+
 @dataclass(frozen=True, slots=True)
 class Authorized:
     """집행한 판정과, 그것이 사람이 승인한 ask인지. 내부 실행 경로(`start_internal`·
@@ -275,8 +286,13 @@ class ApprovalBroker:
         session: tuple[str, str] | None = None
         if scope_arg(tool, arg) is not None:
             active = self.daemon.explore.get(call.connection)
-            # 예산을 다 쓴 세션에는 범위를 새로 주지 않는다 (단추 없음)
-            if active is not None and (call.connection, active.id) not in self._spent:
+            # 예산을 다 쓴 세션에는 범위를 새로 주지 않는다 (단추 없음). 자동 세션의 kb_input_*도
+            # (한 번 허용·거부만 — UX16 검수 2 Mid 2)
+            if (
+                active is not None
+                and (call.connection, active.id) not in self._spent
+                and session_scopable(tool, active)
+            ):
                 session = (active.id, active.title)
         now = datetime.now(UTC)
         pending = Pending(
@@ -411,7 +427,9 @@ class ApprovalBroker:
         if found is None or call.principal.kind != "agent" or not call.principal.attended:
             return False
         session = self.daemon.explore.get(call.connection)
-        return session is not None and (call.connection, session.id, tool, found) in self._scopes
+        if session is None or not session_scopable(tool, session):
+            return False  # 자동 세션 범위는 kb_input_*에 쓰지 않는다 (UX16 검수 2 Mid 2)
+        return (call.connection, session.id, tool, found) in self._scopes
 
     def _session_of(self, pending: Pending) -> ExploreSession | None:
         """요청 때의 탐색 세션이 아직 그 연결의 세션이면 그 세션, 아니면 None."""

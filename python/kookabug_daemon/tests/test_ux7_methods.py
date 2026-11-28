@@ -727,6 +727,17 @@ def test_question_wait_returns_when_registered(
             ),
             timeout=20,
         )
+        # UX13 A4: 기다리기 시작한 것이 답이 오기 전에 활동 기록에 있다 (바깥 감시용)
+        waiting = wait_until(
+            lambda: [
+                e
+                for e in ui.call("jobs.activity", {"job": job["job"]})["entries"]
+                if e["result"] == "waiting"
+            ],
+            timeout=15,
+        )
+        assert waiting[0]["tool"] == "kb_question_wait" and uid in waiting[0]["target"]
+        assert "credential" in waiting[0]["target"]
         # 사람이 진행 중에 계정을 등록한다
         monkeypatch.setenv(secret_env_name("login.id"), "qa")
         monkeypatch.setenv(secret_env_name("login.password"), value)
@@ -738,18 +749,46 @@ def test_question_wait_returns_when_registered(
         assert ui.call("jobs.activity", {"job": job["job"]})["waiting"] is None
         # 없는 질문
         assert refused(conn, "question.wait", {"id": "u-20260101-000000-abcd"}).kind == "not_found"
-        # 기다림은 MCP 호출 한 번 = 한 줄 (안쪽 폴링은 세지 않는다)
+        # 기다림은 MCP 호출 한 번 = 한 줄 (안쪽 폴링은 세지 않는다) + 기다리기 시작 한 줄(UX13 A4,
+        # 기다린 호출만 — wait_ms 0은 없다)
         wait_until(
             lambda: (
                 [e["tool"] for e in ui.call("jobs.activity", {"job": job["job"]})["entries"]].count(
                     "kb_question_wait"
                 )
-                == 3
+                == 4
             ),
             timeout=15,
         )
     activity = (ws / jobdir.JOBS_DIR / job["job"] / "activity.jsonl").read_text("utf-8")
     assert value not in activity
+
+
+def test_question_wait_optional_key_left_empty(
+    job_daemon: ThreadDaemon, ws: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """UX13 A2: 선택 키를 비워 두고 등록해도 답함 — daemon 확인은 필수 키 기준, 기다림 결과는
+    비운 선택 키를 `missing_keys`로 알린다. 필수 키가 비면 `secret_missing`."""
+    job = begin(job_daemon, ws, "entry")
+    with (
+        job_daemon.client(job_agent(job["agent_id"], job["token"])) as conn,
+        job_daemon.client() as ui,
+    ):
+        uid = add_unknown(conn, "q-opt", {**LOGIN_QUESTION, "optional_keys": ["login.password"]})
+        item = ui.call("knowledge.get", {"file": "unknowns", "id": uid})["item"]
+        assert (
+            refused(
+                ui, "unknowns.answer", {"id": uid, "base_rev": item["rev"], "text": "등록함"}
+            ).kind
+            == "secret_missing"
+        )
+        monkeypatch.setenv(secret_env_name("login.id"), "qa")
+        ui.call("unknowns.answer", {"id": uid, "base_rev": item["rev"], "text": "등록함"})
+        done = conn.call("question.wait", {"id": uid, "wait_ms": 0}, call=201)
+        assert done["answered"] is True
+        assert done["secret_keys"] == ["login.id", "login.password"]
+        assert done["optional_keys"] == ["login.password"]
+        assert done["missing_keys"] == ["login.password"]
 
 
 def test_job_progress_shown_and_checked(job_daemon: ThreadDaemon, ws: Path) -> None:

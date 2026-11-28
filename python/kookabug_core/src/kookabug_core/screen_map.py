@@ -30,6 +30,7 @@ from typing import Any, Final
 
 from kookabug_core.documents import DocumentError, write_atomic
 from kookabug_core.record.runfolder import run_id_of_folder
+from kookabug_core.screen_moves import element_rects, input_of, inside
 from kookabug_core.screens import (
     EXPLORE_FILE,
     EXPLORED_DIR,
@@ -399,14 +400,27 @@ def build_map(
         screens.append(card)
         confirmed[sid] = card
     promoted: dict[str, dict[str, str]] = {}
+    adopted: dict[str, dict[str, dict[str, Any]]] = {}
     candidates = explored_candidates(workspace)
-    for session in {c.session for c in candidates if c.session}:
-        assert session is not None
+    for session in sorted({c.session for c in candidates if c.session}):
         path = root / SCREENS_DIR / EXPLORED_DIR / session / EXPLORE_FILE
         with contextlib.suppress(OSError, ValueError, UnicodeDecodeError):
             data = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(data, dict) and isinstance(data.get("promoted"), dict):
                 promoted[session] = {str(k): str(v) for k, v in data["promoted"].items()}
+            if isinstance(data, dict) and isinstance(data.get("adopted"), dict):
+                adopted[session] = {
+                    str(k): v for k, v in data["adopted"].items() if isinstance(v, dict)
+                }
+
+    def mirrored(session: str, key: str) -> str | None:
+        """자동 반영된 후보면 그 확정 화면 ID (UX15 — 카드로 그리지 않는다)."""
+        target = promoted.get(session, {}).get(key)
+        record = adopted.get(session, {}).get(key)
+        if target is None or record is None or "id" not in record or target not in confirmed:
+            return None
+        return target
+
     merges: list[dict[str, Any]] = []
     keys: dict[str, set[str]] = {}
     for c in candidates:
@@ -415,10 +429,22 @@ def build_map(
             and c.session is not None
             and c.screen is not None
             and c.screen.of is None
+            and mirrored(c.session, c.key) is None
         ):
             keys.setdefault(c.session, set()).add(c.key)
     for c in candidates:
         if c.placement != "session" or c.session is None:
+            continue
+        record = adopted.get(c.session, {}).get(c.key) or {}
+        target = mirrored(c.session, c.key)
+        if target is not None:
+            mode = str(record.get("mode", "merge"))
+            confirmed[target].setdefault("auto", []).append(
+                {"session": c.session, "key": c.key, "mode": mode}
+            )
+            if "error" in record:
+                confirmed[target]["adopt_error"] = str(record["error"])
+                confirmed[target]["adopt_error_kind"] = _error_kind(record)
             continue
         screen = c.screen
         if screen is not None and screen.of is not None and screen.of in confirmed:
@@ -456,6 +482,9 @@ def build_map(
             "promotable": c.promotable,
             "problem": c.problem,
         }
+        if "error" in record:
+            card["adopt_error"] = str(record["error"])
+            card["adopt_error_kind"] = _error_kind(record)
         if screen is not None:
             _fill(card, screen, thumb)
             defs.append((node, screen, {"session": c.session, "key": c.key, "of": False}))
@@ -505,9 +534,12 @@ def build_map(
             unresolved=None if target is not None else e["to"],
         )
     edge_list = sorted(edges.items.values(), key=lambda x: (x["from"], str(x["to"]), x["label"]))
-    incoming = {e["to"] for e in edge_list if e["status"] == "tried" and e["to"] is not None}
-    starts = [s["node"] for s in screens if s["state"] == "confirmed" and s["node"] not in incoming]
-    start = starts[0] if starts else (screens[0]["node"] if screens else None)
+    rects = {s["node"]: element_rects(s.get("elements") or []) for s in screens}
+    branches = _tidy(edge_list, rects)
+    for s in screens:
+        if branches.get(s["node"]):
+            s["branches"] = branches[s["node"]]
+    start = _start(screens, edge_list)
     body: dict[str, Any] = {
         "screens": screens,
         "edges": edge_list,
@@ -519,6 +551,97 @@ def build_map(
         json.dumps(body, sort_keys=True, ensure_ascii=False).encode()
     ).hexdigest()
     return {"revision": digest[:16], **body}
+
+
+def _error_kind(record: Mapping[str, Any]) -> str:
+    """자동 반영 실패 종류 (UX15 검수 1 Mid 2): `failed_sha`가 있는 옛 기록도 내용 문제로 본다."""
+    kind = record.get("error_kind")
+    if kind in ("content", "retry"):
+        return str(kind)
+    return "content" if "failed_sha" in record else "retry"
+
+
+def _start(screens: list[dict[str, Any]], edges: list[dict[str, Any]]) -> str | None:
+    """지도 시작점 (UX15 B): 확정 화면(없으면 후보) 중 들어오는 tried 이동이 없고 나가는 tried
+    이동이 있는 카드, 여럿이면 가장 이른 origin.at. 없으면 들어오는 tried가 없는 첫 확정 화면,
+    그것도 없으면 첫 카드."""
+    tried = [e for e in edges if e["status"] == "tried" and e["to"] is not None]
+    incoming = {e["to"] for e in tried}
+    outgoing = {e["from"] for e in tried}
+    pool = [s for s in screens if s["state"] == "confirmed"] or screens
+    picks = [s for s in pool if s["node"] not in incoming and s["node"] in outgoing]
+    if picks:
+
+        def at(card: Mapping[str, Any]) -> str:
+            origin = card.get("origin")
+            stamp = origin.get("at") if isinstance(origin, Mapping) else None
+            return stamp if isinstance(stamp, str) else "~"  # 시각 없는 것은 뒤로
+
+        return min(picks, key=lambda s: (at(s), s["node"]))["node"]
+    starts = [s["node"] for s in screens if s["state"] == "confirmed" and s["node"] not in incoming]
+    return starts[0] if starts else (screens[0]["node"] if screens else None)
+
+
+def _tidy(edges: list[dict[str, Any]], rects: Mapping[str, Mapping[str, Any]]) -> dict[str, int]:
+    """간선 정리 (UX15). C: 점 클릭 간선의 점이 같은 출발 카드 요소 rect 안이고 같은 도착의 그 요소
+    클릭 간선이 있으면 요소 간선 하나로(`merged` 수). E: 같은 출발·같은 입력(`input_of`)이 서로
+    다른 도착으로 가면 그 간선들에 `branch`(note가 모두 있으면 `noted`). 출발 노드 → 설명 없는
+    갈래 수."""
+    drop: set[int] = set()
+    for i, e in enumerate(edges):
+        click = e["via"].get("click")
+        point = click.get("point") if isinstance(click, dict) else None
+        if not isinstance(point, list):
+            continue
+        here = rects.get(e["from"], {})
+        host = next(
+            (
+                j
+                for j, o in enumerate(edges)
+                if j != i
+                and j not in drop
+                and o["from"] == e["from"]
+                and o["to"] == e["to"]
+                and o.get("unresolved") == e.get("unresolved")
+                and isinstance(o["via"].get("click"), dict)
+                and isinstance(name := o["via"]["click"].get("element"), str)
+                and name in here
+                and inside(point, here[name])
+            ),
+            None,
+        )
+        if host is None:
+            continue
+        drop.add(i)
+        h = edges[host]
+        h["merged"] = int(h.get("merged", 0)) + 1
+        if e["status"] == "tried":
+            h["status"] = "tried"
+        if "note" in e and "note" not in h:
+            h["note"] = e["note"]
+        if not e.get("pending"):
+            h.pop("pending", None)
+        for source in e["sources"]:
+            if source not in h["sources"]:
+                h["sources"].append(source)
+    edges[:] = [e for i, e in enumerate(edges) if i not in drop]
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for e in edges:
+        dest = e["to"] or e.get("unresolved")
+        key = input_of(e["via"], rects.get(e["from"], {}))
+        if dest is None or key is None:
+            continue
+        groups.setdefault((e["from"], key), []).append(e)
+    branches: dict[str, int] = {}
+    for (source, _), group in groups.items():
+        if len({e["to"] or e.get("unresolved") for e in group}) < 2:
+            continue
+        noted = all(e.get("note") for e in group)
+        for e in group:
+            e["branch"] = "noted" if noted else "unexplained"
+        if not noted:
+            branches[source] = branches.get(source, 0) + 1
+    return branches
 
 
 def _fill(

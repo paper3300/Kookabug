@@ -19,7 +19,9 @@
    취소하고 눌린 키를 뗀다. 그 뒤에는 기록하지 않는다 — 반쯤 쓴 줄 뒤에 이어 쓰면 읽기가 그 줄을
    버려, 실제로 누른 키가 복구 대상에서 빠진다
 
-`type_text`의 비밀값은 백엔드에만 가고 이벤트에는 남지 않는다.
+`type_text`의 비밀값은 백엔드에만 가고 이벤트에는 남지 않는다. `method="keys"`(UX16 B)의 글자
+키는 원시 동작 `tap`(백엔드가 누르기·떼기를 한 번에 — 돌아오면 눌린 키 없음)이라 `input.down`
+기록이 없다. 일부만 들어가 되돌리기도 못 한 키만 기록하고 떼기 대상에 넣는다.
 
 **M1 (2.4)**: 액터는 좌표로 대상 창 클라이언트 물리 픽셀 점(`ClientPoint`)만 받는다 — `Match`·
 `Rect`·SDK `Point`를 점으로 줄이는 것(재검증 포함)은 공용 입력 서비스의 일이다. 요청마다 대상
@@ -43,8 +45,16 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Final, Literal, Protocol
 
-from kookabug_core.inputs.backends import InputBackend, PlatformUnavailable
-from kookabug_core.inputs.keys import canonical_button, canonical_key, split_combo
+from kookabug_core.inputs.backends import InputBackend, PlatformUnavailable, TapIncomplete
+from kookabug_core.inputs.keys import (
+    CharLayout,
+    TypeMethod,
+    canonical_button,
+    canonical_key,
+    char_keys,
+    split_combo,
+    us_char_key,
+)
 from kookabug_core.record.reader import InputKey
 from kookabug_sdk import _faults
 from kookabug_sdk.context import Cancelled
@@ -61,6 +71,8 @@ __all__ = [
 ]
 
 ACTOR_THREAD_NAME: Final = "kookabug-input-actor"
+SHIFT: Final = "shift"
+"""`method="keys"` 글자 입력의 윗글자 키 (왼쪽 shift로 눌린다)."""
 DRAG_INTERVAL_MS: Final = 16
 """드래그 중 보간 이동 사이 간격."""
 
@@ -100,8 +112,12 @@ class _Marker(Enum):
 
 @dataclass(frozen=True, slots=True)
 class _Primitive:
-    op: Literal["down", "up", "text", "move", "wheel"]
+    op: Literal["down", "up", "text", "move", "wheel", "tap"]
     key: InputKey | None = None
+    keys: tuple[str, ...] = ()
+    """`tap`: 차례로 누르고 거꾸로 떼는 키 (백엔드가 한 번에 보낸다)."""
+    secret: bool = False
+    """`tap`: 비밀값 글자 (백엔드 기록에 키 이름을 남기지 않는다)."""
     at: ClientPoint | None = None
     text: str | Secret | None = None
     amount: int = 0
@@ -334,14 +350,48 @@ class InputActor:
         self._submit([_Primitive("up", _button(button))], step, target)
 
     def type_text(
-        self, text: str | Secret, *, target: object | None = None, step: str | None = None
+        self,
+        text: str | Secret,
+        *,
+        target: object | None = None,
+        step: str | None = None,
+        method: TypeMethod = "unicode",
     ) -> None:
         """글자(코드 포인트)마다 원시 동작 하나 — 입력 직전 확인이 글자마다 돈다. 보내는 도중
-        포커스를 잃으면 남은 글자는 다른 창에 가지 않고 그 요청이 오류로 끝난다."""
+        포커스를 잃으면 남은 글자는 다른 창에 가지 않고 그 요청이 오류로 끝난다.
+
+        `method="keys"`(UX16 B): 글자마다 지금 자판의 가상 키(+shift)를 `tap` 하나로 — 백엔드가
+        누르기·떼기를 한 번에 보내므로 글자 사이에 눌린 키가 없다(취소·실패가 글자 사이에서 나도
+        shift가 남지 않음). 키로 낼 수 없는 글자가 있으면 아무것도 보내지 않고 `key_unknown`.
+        `tap`이 없는 백엔드(검사 대역·훅)는 기록하는 누르기·떼기 원시 동작으로 나눈다."""
         secret = isinstance(text, Secret)
         raw = text.reveal() if isinstance(text, Secret) else text
+        if method == "keys":
+            self._submit(self._key_primitives(raw, secret), step, target)
+            return
+        if method != "unicode":
+            raise ValueError(f"모르는 글자 입력 방법 {method!r} (unicode·keys)")
         chars = [Secret(ch) if secret else ch for ch in raw]
         self._submit([_Primitive("text", text=ch) for ch in chars], step, target)
+
+    def _key_primitives(self, raw: str, secret: bool) -> list[_Primitive]:
+        layout: CharLayout = getattr(self.backend, "char_key", None) or us_char_key
+        found = char_keys(raw, layout, secret=secret)
+        if getattr(self.backend, "tap", None) is not None:
+            return [
+                _Primitive(
+                    "tap",
+                    keys=(SHIFT, k.name) if k.shift else (k.name,),
+                    secret=secret,
+                )
+                for k in found
+            ]
+        out: list[_Primitive] = []
+        for k in found:
+            keys = [InputKey("keyboard", n) for n in ((SHIFT, k.name) if k.shift else (k.name,))]
+            out += [_Primitive("down", n) for n in keys]
+            out += [_Primitive("up", n) for n in reversed(keys)]
+        return out
 
     def _submit(
         self, primitives: list[_Primitive], step: str | None, target: object | None
@@ -464,6 +514,18 @@ class InputActor:
                 self._check("text", request, None)
                 _faults.fault_point("actor.before_backend", event="text")
                 self.backend.text(value.reveal() if isinstance(value, Secret) else value)
+            case "tap":
+                # 키보드 입력 직전 확인 (포그라운드 등) — 글자마다
+                self._check("down", request, None)
+                _faults.fault_point("actor.before_backend", event="tap")
+                tap: Callable[..., None] = getattr(self.backend, "tap")  # noqa: B009
+                try:
+                    tap(primitive.keys, secret=primitive.secret)
+                except TapIncomplete as exc:
+                    # 되돌리기도 못 한 키: 기록하고 떼기 대상으로 (실패 정리·복구가 뗀다)
+                    for name in exc.held:
+                        self._mark_held(InputKey("keyboard", name), step, pressed)
+                    raise
             case "move":
                 screen = self._check("move", request, primitive.at)
                 assert screen is not None
@@ -471,6 +533,15 @@ class InputActor:
             case "wheel":
                 screen = self._check("wheel", request, primitive.at)
                 self.backend.wheel(primitive.amount, screen)
+
+    def _mark_held(self, key: InputKey, step: str | None, pressed: list[InputKey]) -> None:
+        """백엔드가 눌린 채 남겼을 수 있는 키를 떼기 대상으로 (기록이 실패해도 `held`에 넣는다)."""
+        with self._held_lock:
+            before = self._held.pop(key, _NOT_HELD)
+            self._held[key] = None
+        if before is _NOT_HELD and key not in pressed:
+            pressed.append(key)
+        self._record("input.down", key, step)
 
     def _check(self, op: GuardedOp, request: _Request, at: ClientPoint | None) -> Point | None:
         """입력 직전 확인 (이 스레드). 확인이 없으면 클라이언트 좌표를 그대로 넘긴다."""

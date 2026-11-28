@@ -703,10 +703,17 @@ class Manifest:
     """이 target의 PNG를 함께 쓰는 다른 팀 target (조건 2 공유 이미지)."""
 
 
+POLICY_KEYS: Final = ("format", "auto_repair", "forbidden", "budget")
+"""정책 digest에 넣는 자동화 정책 키 — 자동 채택 판정이 쓰는 것만. 테스트 계정 정책(UX14
+`test_accounts`) 같은 다른 키가 늘거나 바뀌어도 한도(조건 7)·검증 뒤 정책 변경(조건 8)이 흔들리지
+않는다. UX14 전 digest와 같은 값이다(그때 `automation()`이 이 키들만 줬다)."""
+
+
 def policy_sha(automation: Mapping[str, Any]) -> str:
     from kookabug_core.canonical import canonical_dumps
 
-    return hashlib.sha256(canonical_dumps(dict(automation)).encode("utf-8")).hexdigest()
+    picked = {k: automation[k] for k in POLICY_KEYS if k in automation}
+    return hashlib.sha256(canonical_dumps(picked).encode("utf-8")).hexdigest()
 
 
 def case_rel(case_id: str) -> str:

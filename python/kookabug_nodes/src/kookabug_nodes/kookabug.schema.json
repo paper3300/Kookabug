@@ -173,7 +173,7 @@
     },
     {
       "category": "app",
-      "description": "실행 파일을 띄우고 그 창(`window_title`을 주면 제목이 맞는 창)이 뜨기를 기다려 현재 대상\n창으로 정한다. 런처가 띄운 아래 프로세스의 창도 찾는다. `timeout_ms` 안에 창이 안 뜨면\n`timeout`.\n\n`path`를 비우면 워크스페이스 게임 설정(`game.executable`, 생략한 `args`·`cwd`는 `game.args`·\n`game.cwd`)으로 띄운다 — 그래프에 이 PC 경로가 남지 않는다.",
+      "description": "실행 파일을 띄우고 그 창(`window_title`을 주면 제목이 맞는 창)이 뜨기를 기다려 현재 대상\n창으로 정한다. 런처가 띄운 아래 프로세스의 창도 찾는다. `timeout_ms` 안에 창이 안 뜨면\n`timeout`.\n\n`path`를 비우면 워크스페이스 게임 설정(`game.executable`, 생략한 `args`·`cwd`는 `game.args`·\n`game.cwd`)으로 띄운다 — 그래프에 이 PC 경로가 남지 않는다.\n\n같은 게임은 하나만: Kookabug이 기억하는 같은 실행 파일의 게임(앱 마법사·Agent가 띄운 것)이 떠\n있으면 먼저 끝내고 띄운다(실행 기록에 남김). 다른 작업이 쓰는 게임이면 `game_in_use`로 멈춘다.\nKookabug이 띄우지 않은 프로세스는 끄지 않는다. 여러 개가 필요한 테스트만 `allow_multiple`을\n켠다(끄지 않고 하나 더). 이 실행이 띄운 게임은 실행이 끝나면 같이 정리된다.",
       "effects": [
         "process"
       ],
@@ -195,6 +195,10 @@
         }
       ],
       "inputs": {
+        "allow_multiple": {
+          "default": false,
+          "type": "bool"
+        },
         "args": {
           "default": null,
           "nullable": true,
@@ -941,7 +945,7 @@
     },
     {
       "category": "input",
-      "description": "글자를 입력한다. `target`을 주면 지금 화면에서 그 칸을 찾아 먼저 클릭한다(없으면 `error` —\n칸이 보일 때까지는 대기 노드로 기다린다). `clear`면 입력 전에 칸을 비운다(`ctrl+a` →\n`backspace`, 재시도 때 덧붙여 입력하지 않게). 비밀값은 기록에 남기지 않는다.",
+      "description": "글자를 입력한다. `target`을 주면 지금 화면에서 그 칸을 찾아 먼저 클릭한다(없으면 `error` —\n칸이 보일 때까지는 대기 노드로 기다린다). `clear`면 입력 전에 칸을 비운다(`ctrl+a` →\n`backspace`, 재시도 때 덧붙여 입력하지 않게). 비밀값은 기록에 남기지 않는다.\n\n`method`: `unicode`(기본)는 글자를 그대로 보낸다. 게임 콘솔처럼 글자가 칸에 안 나타나면\n`keys` — 글자마다 지금 자판의 키를 누르고 뗀다(필요하면 shift). 자판에 없는 글자가 있으면\n아무것도 보내지 않고 `key_unknown`. 한국어 입력기가 켜진 창에서는 한글로 바뀔 수 있다.",
       "effects": [
         "capture",
         "input"
@@ -957,6 +961,14 @@
         "clear": {
           "default": false,
           "type": "bool"
+        },
+        "method": {
+          "default": "unicode",
+          "enum": [
+            "unicode",
+            "keys"
+          ],
+          "type": "string"
         },
         "target": {
           "default": null,
@@ -1064,6 +1076,54 @@
       "pure": true,
       "title": "계산",
       "type": "core.math.calc",
+      "version": 1
+    },
+    {
+      "category": "net",
+      "description": "`host:port`에 TCP 연결이 되는지 본다. 연결되면 바로 닫고 `ok`, 거부·시간 초과·이름 풀기\n실패면 `fail`(이유 `reason`). 데이터는 보내지 않는다. 걸린 시간은 `elapsed_ms`. 이름 풀기와\n연결 전체가 `timeout_ms`(최대 60초) 안이고, 실행 취소·실행 전체 기한이 오면 그때 멈춘다.\n\n로그인이 계속 실패할 때 게임 서버(로비·인증 서버) 상태부터 확인하는 데 쓴다 — 서버가 닿지 않으면\n테스트 실패가 아니라 환경 문제다.",
+      "exits": [
+        {
+          "kind": "ok",
+          "name": "ok",
+          "outputs": [
+            "elapsed_ms"
+          ]
+        },
+        {
+          "kind": "fail",
+          "name": "fail",
+          "outputs": [
+            "elapsed_ms",
+            "reason"
+          ]
+        }
+      ],
+      "inputs": {
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "int"
+        },
+        "timeout_ms": {
+          "default": 3000,
+          "maximum": 60000,
+          "minimum": 1,
+          "type": "int"
+        }
+      },
+      "outputs": {
+        "elapsed_ms": {
+          "type": "int"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "title": "서버 닿는지 확인",
+      "type": "core.net.reachable",
       "version": 1
     },
     {
@@ -1625,7 +1685,8 @@
       "kookabug_nodes.assert_",
       "kookabug_nodes.ocr",
       "kookabug_nodes.agent",
-      "kookabug_nodes.qa"
+      "kookabug_nodes.qa",
+      "kookabug_nodes.net"
     ],
     "permissions": [
       "capture",

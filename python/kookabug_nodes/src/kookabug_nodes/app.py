@@ -27,16 +27,22 @@ def launch(
     window_title: str | None = None,
     cwd: str | None = None,
     timeout_ms: Annotated[int, Input(minimum=0)] = 30000,
+    allow_multiple: bool = False,
 ) -> Result:
     """실행 파일을 띄우고 그 창(`window_title`을 주면 제목이 맞는 창)이 뜨기를 기다려 현재 대상
     창으로 정한다. 런처가 띄운 아래 프로세스의 창도 찾는다. `timeout_ms` 안에 창이 안 뜨면
     `timeout`.
 
     `path`를 비우면 워크스페이스 게임 설정(`game.executable`, 생략한 `args`·`cwd`는 `game.args`·
-    `game.cwd`)으로 띄운다 — 그래프에 이 PC 경로가 남지 않는다."""
+    `game.cwd`)으로 띄운다 — 그래프에 이 PC 경로가 남지 않는다.
+
+    같은 게임은 하나만: Kookabug이 기억하는 같은 실행 파일의 게임(앱 마법사·Agent가 띄운 것)이 떠
+    있으면 먼저 끝내고 띄운다(실행 기록에 남김). 다른 작업이 쓰는 게임이면 `game_in_use`로 멈춘다.
+    Kookabug이 띄우지 않은 프로세스는 끄지 않는다. 여러 개가 필요한 테스트만 `allow_multiple`을
+    켠다(끄지 않고 하나 더). 이 실행이 띄운 게임은 실행이 끝나면 같이 정리된다."""
     if not path:
         path, args, cwd = _game_setting(ctx, args, cwd)
-    process = ctx.process.launch(path, args or [], cwd)
+    process = ctx.process.launch(path, args or [], cwd, allow_multiple=allow_multiple)
     try:
         found = ctx.process.find_window(process, window_title, deadline=ctx.deadline(timeout_ms))
     except ObservationTimeout:

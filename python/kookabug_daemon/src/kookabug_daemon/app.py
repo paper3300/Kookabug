@@ -50,7 +50,7 @@ from kookabug_core.service import (
     refuse_dev_modules,
 )
 from kookabug_core.validate.plugins import plugin_diagnostics, used_plugins
-from kookabug_core.workspace import Workspace, WorkspaceError
+from kookabug_core.workspace import AGENTS_BEGIN, AGENTS_END, Workspace, WorkspaceError
 from kookabug_daemon.adopt import JobAdopts
 from kookabug_daemon.agent_cache import AgentCache
 from kookabug_daemon.approvals import APPROVAL_TIMEOUT_S, ApprovalBroker
@@ -305,6 +305,10 @@ class Daemon:
         self._run_manager.job_stalled = self.jobs.mark_stalled
         self._run_manager.job_gate = self.jobs.require_running
         self._run_manager.job_busy = self.jobs.active_id
+        self._run_manager.explore_agents = self.explore.active_agents
+        self._run_manager.game_ref = self.game.ref_of
+        self._run_manager.keep_hook = self.game.keep
+        self._run_manager.remembered_pids = self.game.pids
         self._run_manager.job_basis = self.jobs.basis_of
         self._run_manager.fake_launch = getattr(self.screen_source, "fake_launch", None)
         self._run_manager.launched.fake_stop = getattr(self.screen_source, "fake_stop", None)
@@ -326,6 +330,9 @@ class Daemon:
         self._idle_since: float | None = time.monotonic()
         self.recorder_secrets: RecorderSecretSource | None = None
         """녹화 세션 메모리의 원문 (`secrets.create`). 녹화 세션(M4 T8)이 둔다."""
+        self.credential_store: Any = None
+        """비밀값 저장소 (UX14 `test_account.create`·계정 질문 확인). None이면 자격 증명 관리자 —
+        검사가 가짜(`keys`·`write`)로 바꿔 끼운다."""
         self.recorder = RecorderService(self)
         """녹화 세션 (M4 T8, `recorder.*`)."""
         self.permission_files = PermissionFiles(self.root, self.service)
@@ -440,6 +447,29 @@ class Daemon:
                 log.warning("화면 지도 복구: %s", warning)
         except PromoteError as exc:  # CLI가 잠금을 쥐고 있다: 다음 승격·버리기 때 한다
             log.warning("화면 지도 복구를 미뤘다: %s", exc.message)
+
+    def _refresh_agents_md(self) -> None:
+        """워크스페이스를 붙잡을 때 한 번: 이미 있는 `AGENTS.md`의 관리 구간만 지금
+        `AGENTS_SECTION`으로 다시 쓴다 (구간 밖은 그대로, 같으면 쓰지 않음). 표시가 없거나 깨져
+        있으면 손대지 않고 로그만. 실패는 시작을 막지 않는다."""
+        from kookabug_core.workspace import refresh_agents_md
+
+        try:
+            result = refresh_agents_md(self.root)
+        except Exception:
+            log.warning("AGENTS.md 관리 구간을 다시 쓰지 못했다", exc_info=True)
+            return
+        if result == "written":
+            log.info("AGENTS.md 관리 구간을 지금 안내로 다시 썼다")
+        elif result in ("no_markers", "broken", "unreadable"):
+            log.warning(
+                "AGENTS.md 관리 구간을 다시 쓰지 않았다 (%s) — 표시 %s … %s 사이만 Kookabug이 쓴다",
+                {"no_markers": "표시 없음", "broken": "표시가 깨짐", "unreadable": "읽지 못함"}[
+                    result
+                ],
+                AGENTS_BEGIN,
+                AGENTS_END,
+            )
 
     def screens_changed(self) -> None:
         """화면 지도 파일이 바뀌었다 (승격·버리기·감시): 사람 연결에 `screens.changed{revision}`.
@@ -895,6 +925,8 @@ class Daemon:
             await asyncio.to_thread(self._recover_screens)
             # 지난 daemon의 끝나지 않은 작업 (M8 3.9 "재시작": interrupted + 보고 하나)
             await asyncio.to_thread(self._recover_jobs)
+            # 워크스페이스 AGENTS.md의 관리 구간만 지금 안내로 (UX16 2라운드)
+            await asyncio.to_thread(self._refresh_agents_md)
             async with self.transport.serve() as server:
                 port = self.transport.bound(server)
                 await asyncio.to_thread(_faults.fault_point, "daemon.before_session_publish")

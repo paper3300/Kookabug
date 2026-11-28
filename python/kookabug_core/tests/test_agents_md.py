@@ -64,3 +64,55 @@ def test_exact_rule_escapes_glob() -> None:
     assert not rule.matches("kb_graph_patch", "tests/b.graph.json")
     star = parse_rule(exact_rule("kb_graph_patch", "tests/*.graph.json"), "allow")
     assert not star.matches("kb_graph_patch", "tests/x.graph.json")
+
+
+# -------------------------------------------------- UX16 2라운드: 열 때 관리 구간 갱신
+
+
+def test_refresh_rewrites_only_section(tmp_path: Path) -> None:
+    from kookabug_core.workspace import refresh_agents_md
+
+    path = tmp_path / "AGENTS.md"
+    head = "\ufeff# 우리 팀\r\n손으로 쓴 머리말  \r\n\r\n"
+    tail = "\r\n\r\n꼬리말\t(공백·탭 그대로)\r\n"
+    old = f"{AGENTS_BEGIN}\r\n옛 규칙\r\n{AGENTS_END}"
+    path.write_bytes((head + old + tail).encode("utf-8"))
+    assert refresh_agents_md(tmp_path, "새 규칙\n둘째 줄") == "written"
+    data = path.read_bytes().decode("utf-8")
+    # 구간 밖은 한 글자도 바뀌지 않는다 (BOM·CRLF·끝 공백 포함), 구간은 파일의 줄바꿈으로
+    assert data == f"{head}{AGENTS_BEGIN}\r\n새 규칙\r\n둘째 줄\r\n{AGENTS_END}{tail}"
+    assert agents_md_section(tmp_path) == "새 규칙\n둘째 줄"
+
+
+def test_refresh_same_does_not_write(tmp_path: Path) -> None:
+    import os
+
+    from kookabug_core.workspace import refresh_agents_md
+
+    write_agents_md(tmp_path)
+    path = tmp_path / "AGENTS.md"
+    os.utime(path, ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
+    before = path.stat().st_mtime_ns
+    assert refresh_agents_md(tmp_path) == "same"
+    assert path.stat().st_mtime_ns == before
+
+
+def test_refresh_leaves_missing_or_broken_markers(tmp_path: Path) -> None:
+    from kookabug_core.workspace import refresh_agents_md
+
+    assert refresh_agents_md(tmp_path) == "missing"
+    assert not (tmp_path / "AGENTS.md").exists()  # 없는 파일은 만들지 않는다
+    path = tmp_path / "AGENTS.md"
+    cases = {
+        "no_markers": "# 손으로 쓴 것뿐\n",
+        "broken": f"앞\n{AGENTS_BEGIN}\n끝 표시 없음\n",
+    }
+    broken = [
+        f"{AGENTS_END}\n거꾸로\n{AGENTS_BEGIN}\n",
+        f"{AGENTS_BEGIN}\n하나\n{AGENTS_END}\n{AGENTS_BEGIN}\n둘\n{AGENTS_END}\n",
+        f"끝만\n{AGENTS_END}\n",
+    ]
+    for expected, text in [*cases.items(), *(("broken", t) for t in broken)]:
+        path.write_bytes(text.encode("utf-8"))
+        assert refresh_agents_md(tmp_path, "새 규칙") == expected, text
+        assert path.read_bytes() == text.encode("utf-8")

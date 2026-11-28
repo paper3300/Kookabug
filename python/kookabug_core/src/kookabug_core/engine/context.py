@@ -354,6 +354,12 @@ class Runtime:
     않는다."""
     launched: set[int] = field(default_factory=set[int])
     """이 실행이 띄운 프로세스 PID (`ctx.process.launch`, UX9 A)."""
+    before_launch: Callable[[str], Sequence[str]] | None = None
+    """`ctx.process.launch` 직전 (UX13 B1): 같은 실행 파일의 기억한 게임을 끝내고 기록할 글을
+    돌려준다(`known_games.replace_known`). `allow_multiple`이면 부르지 않는다."""
+    after_launch: Callable[[ProcessRef, str, str], None] | None = None
+    """`ctx.process.launch` 직후 (UX16 E1): (띄운 프로세스, 실행 파일, 스텝). 실행이 끝나도 게임을
+    남기는 실행(`keep_game`)이 `game.kept` 이벤트를 남긴다."""
     owners: dict[WindowKey, ProcessRef] = field(default_factory=dict[WindowKey, ProcessRef])
     """이 실행이 띄운(또는 붙여 실행이 붙은) 게임 프로세스의 창 → 그 프로세스 (UX9 A). 여기 있는
     창이 닫히면 같은 프로세스의 새 주 창으로 따라간다. 제목으로 붙은 창은 없다(지금 동작 그대로)."""
@@ -695,9 +701,12 @@ class CheckedInput:
         self._input.key(key, hold_ms=hold_ms)
         self._runtime.check()
 
-    def type_text(self, text: str | Secret) -> None:
+    def type_text(self, text: str | Secret, *, method: str = "unicode") -> None:
         self._before()
-        self._input.type_text(text)
+        if method == "unicode":
+            self._input.type_text(text)
+        else:
+            self._input.type_text(text, method=method)
         self._runtime.check()
 
 
@@ -814,10 +823,26 @@ class _StepProcess:
         self._ctx = ctx
         self._platform = platform
 
-    def launch(self, path: str, args: Sequence[str] = (), cwd: str | None = None) -> ProcessRef:
+    def launch(
+        self,
+        path: str,
+        args: Sequence[str] = (),
+        cwd: str | None = None,
+        *,
+        allow_multiple: bool = False,
+    ) -> ProcessRef:
         self._ctx.runtime.check()
+        replace_known = self._ctx.runtime.before_launch
+        if replace_known is not None and not allow_multiple:
+            # 같은 게임은 하나만 (UX13 B1): 기억한 같은 게임을 끝내고 띄운다. 끈 것은 실행 기록에
+            for note in replace_known(path):
+                self._ctx.log.info(note)
+            self._ctx.runtime.check()
         process = self._platform.launch(path, list(args), cwd)
         self._ctx.runtime.launched.add(process.pid)
+        after = self._ctx.runtime.after_launch
+        if after is not None:
+            after(process, path, self._ctx.step)
         self._ctx.runtime.check()
         return process
 
@@ -872,8 +897,11 @@ class _RecordedInput:
     def key(self, key: str, *, hold_ms: int = 0) -> None:
         self._guarded(lambda: self._inner.key(key, hold_ms=hold_ms))
 
-    def type_text(self, text: str | Secret) -> None:
-        self._guarded(lambda: self._inner.type_text(text))
+    def type_text(self, text: str | Secret, *, method: str = "unicode") -> None:
+        if method == "unicode":
+            self._guarded(lambda: self._inner.type_text(text))
+        else:
+            self._guarded(lambda: self._inner.type_text(text, method=method))
 
 
 class StepContext:

@@ -75,18 +75,22 @@ def test_human_reuse_goes_through_launch_checks(tmp_path: Path) -> None:
     ):
         manager = d.daemon.run_manager
         previous = agent.call("app.launch", {})["pid"]
-        human = ui.call("app.launch", {})["pid"]
+        launched = ui.call("app.launch", {})
+        human = launched["pid"]
+        # UX13 B1: 사람이 띄우면 Agent가 띄운 같은 게임도 끝낸다 — 게임은 하나
+        assert launched["replaced_pid"] == previous
+        assert [w["pid"] for w in ui.call("windows.list")["windows"]] == [human]
         manager.begin_verification()
         try:
             with pytest.raises(DaemonError) as caught:
                 agent.call("app.launch", {})
             assert caught.value.kind == "verification_active"
-            pids = [w["pid"] for w in ui.call("windows.list")["windows"]]
-            assert previous in pids and human in pids  # 아무것도 끄지 않았다
+            # 아무것도 끄지 않았다
+            assert [w["pid"] for w in ui.call("windows.list")["windows"]] == [human]
         finally:
             manager.end_verification()
         before = manager.input_epoch()
         reused = agent.call("app.launch", {})
-        assert reused == {"pid": human, "reused": True, "replaced_pid": previous}
-        assert manager.input_epoch() == before + 1  # 이전 게임을 끝냈다
+        assert reused == {"pid": human, "reused": True}
+        assert manager.input_epoch() == before  # 끈 게임이 없다
         assert [w["pid"] for w in ui.call("windows.list")["windows"]] == [human]

@@ -802,10 +802,14 @@ class CtxServer:
                 args = params.get("args", [])
                 if not isinstance(args, list) or not all(isinstance(a, str) for a in args):  # pyright: ignore[reportUnknownVariableType]
                     raise _BadParams("'args'는 문자열 목록이다")
+                multiple = params.get("allow_multiple", False)
+                if not isinstance(multiple, bool):
+                    raise _BadParams("'allow_multiple'은 참·거짓이다")
                 launched = ctx.process.launch(
                     _param(params, "path", str),
                     list(cast(list[str], args)),
                     _optional(params, "cwd"),
+                    allow_multiple=multiple,
                 )
                 return {"process": encode(launched)}
             case "ctx.process.close":
@@ -873,7 +877,14 @@ class CtxServer:
                 ctx.input.key(_param(params, "key", str), hold_ms=hold_ms)
                 return {}
             case "ctx.input.type_text":
-                ctx.input.type_text(_decoded(params, "text", (str, Secret)))
+                text = _decoded(params, "text", (str, Secret))
+                method = _param(params, "method", str) if "method" in params else "unicode"
+                if method not in ("unicode", "keys"):
+                    raise _BadParams("'method'는 unicode·keys 중 하나다")
+                if method == "unicode":
+                    ctx.input.type_text(text)
+                else:
+                    ctx.input.type_text(text, method=method)
                 return {}
             case "ctx.setting":
                 return {"value": encode(ctx.setting(_param(params, "key", str)))}

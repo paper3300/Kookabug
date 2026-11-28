@@ -163,6 +163,16 @@ def test_ctx_requests_and_encoded_values() -> None:
     assert ctx.config == {"n": 1}
 
 
+def test_type_text_keys_method_sent_only_when_asked() -> None:
+    # UX16 B: method는 keys일 때만 싣는다 (기본 요청 모양은 그대로)
+    runner = FakeRunner({"ctx.input.type_text": {}})
+    ctx = make_ctx(runner)
+    ctx.input.type_text("a")
+    ctx.input.type_text("b", method="keys")
+    sent = [params for method, params in runner.calls if method == "ctx.input.type_text"]
+    assert "method" not in sent[0] and sent[1]["method"] == "keys"
+
+
 def test_closed_ctx_refuses_requests() -> None:
     # 실행이 끝난 ctx(노드가 보관한 것, 남긴 스레드의 것)로는 runner에 요청하지 않는다
     runner = FakeRunner()

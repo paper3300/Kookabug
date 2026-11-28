@@ -244,7 +244,7 @@ PRESET_TABLE: list[tuple[list[str], tuple[Verdict, ...]]] = [
     # M8 지식·사건 (3.14): 조회는 모두 allow, qa_runner는 채택 요청만 deny
     (["kb_knowledge_search", "kb_knowledge_get", "kb_question_wait", "kb_wiki_read"], ALLOW5),
     (
-        ["kb_knowledge_apply", "kb_wiki_write"],
+        ["kb_knowledge_apply", "kb_wiki_write", "kb_test_account_create"],
         ("deny", "ask", "ask", "allow", "deny", "allow", "deny"),
     ),
     (["kb_case_list", "kb_case_get", "kb_triage_signals"], ALLOW5),

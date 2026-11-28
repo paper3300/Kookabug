@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import os
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal, Protocol
@@ -40,6 +40,7 @@ __all__ = [
     "InputDevice",
     "NoneBackend",
     "PlatformUnavailable",
+    "TapIncomplete",
     "backend_for_device",
     "create_backend",
     "device_of",
@@ -103,8 +104,22 @@ class PlatformUnavailable(EngineError):
         super().__init__("platform_unavailable", message)
 
 
+class TapIncomplete(OSError):
+    """`tap`(키 묶음 한 번에 누르고 떼기)이 일부만 들어갔다. `held`는 되돌리기(떼기)도 실패해
+    눌린 채일 수 있는 키 — 액터가 떼기 대상으로 기록한다."""
+
+    def __init__(self, message: str, held: list[str]) -> None:
+        super().__init__(message)
+        self.held = held
+
+
 class InputBackend(Protocol):
-    """원시 입력 동작. 입력 액터 스레드(와 복구 경로의 떼기)만 부른다. 좌표는 화면 물리 픽셀."""
+    """원시 입력 동작. 입력 액터 스레드(와 복구 경로의 떼기)만 부른다. 좌표는 화면 물리 픽셀.
+
+    선택 동작 (UX16 B, 없으면 액터가 누르기·떼기 원시 동작으로 나눈다):
+    `tap(keys, *, secret=False)` — 키들을 차례로 누르고 거꾸로 떼는 것을 한 번에(SendInput 한 번 —
+    돌아온 뒤에는 눌린 키가 없다). 일부만 들어가면 들어간 누르기를 떼고 `TapIncomplete`.
+    `char_key(ch)` — 지금 자판에서 그 글자를 내는 키(`CharKey`), 없으면 None."""
 
     @property
     def available(self) -> bool: ...
@@ -143,6 +158,9 @@ class NoneBackend:
         raise PlatformUnavailable
 
     def text(self, text: str) -> None:
+        raise PlatformUnavailable
+
+    def tap(self, keys: Sequence[str], *, secret: bool = False) -> None:
         raise PlatformUnavailable
 
 
@@ -185,6 +203,16 @@ class FakeBackend:
     def text(self, text: str) -> None:
         # 글자 수만 남긴다: 비밀값 원문은 가짜 기록에도 남기지 않는다
         self._append({"op": "text", "length": len(text)})
+
+    def tap(self, keys: Sequence[str], *, secret: bool = False) -> None:
+        if secret:
+            # 비밀값 글자의 키 이름은 가짜 기록에도 남기지 않는다 (글자 입력과 같게)
+            self._append({"op": "tap", "count": len(keys)})
+            return
+        for name in keys:
+            self._write("down", "keyboard", name)
+        for name in reversed(keys):
+            self._write("up", "keyboard", name)
 
     def _write(self, op: str, device: str, name: str, at: Point | None = None) -> None:
         line: dict[str, Any] = {

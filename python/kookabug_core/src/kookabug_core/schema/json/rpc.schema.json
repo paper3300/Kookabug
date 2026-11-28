@@ -175,6 +175,10 @@
         "invoke": {
           "$ref": "#/$defs/InvokeId"
         },
+        "method": {
+          "description": "UX16: unicode(기본) 또는 keys(글자마다 가상 키)",
+          "enum": ["keys", "unicode"]
+        },
         "text": {
           "$ref": "#/$defs/WireValue"
         }
@@ -292,6 +296,10 @@
       "additionalProperties": false,
       "description": "ctx.process.launch (워커 → runner)",
       "properties": {
+        "allow_multiple": {
+          "description": "UX13 B2: 기억한 같은 게임을 끝내지 않고 하나 더 띄운다. 없으면 false",
+          "type": "boolean"
+        },
         "args": {
           "items": {
             "type": "string"
@@ -1008,6 +1016,43 @@
           "minimum": 0,
           "type": "integer"
         },
+        "games": {
+          "description": "UX13 B1: daemon이 기억하는 게임(앱·Agent·작업이 띄운 것). 실행이 같은 실행 파일을 띄우기 직전에 끝낸다(allow_multiple이면 그대로). in_use면 끄지 않고 game_in_use. 없으면 빈 목록",
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "created": {
+                "description": "프로세스 생성 시각 (FILETIME 10진, 모르면 빈 글)",
+                "type": "string"
+              },
+              "executable": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "in_use": {
+                "type": "boolean"
+              },
+              "job": {
+                "description": "이 게임만의 이름 있는 Job (런처가 띄운 아래 프로세스까지)",
+                "minLength": 1,
+                "type": "string"
+              },
+              "owner": {
+                "description": "주체 키: human · agent:<id> · job:<작업>",
+                "minLength": 1,
+                "type": "string"
+              },
+              "pid": {
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": ["created", "executable", "owner", "pid"],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "graph": {
           "description": "실행할 테스트 그래프 (워크스페이스 기준 경로)",
           "type": "string"
@@ -1023,6 +1068,10 @@
         "job_name": {
           "description": "감독자가 만든 실행 Job 이름. runner는 어떤 자식도 띄우기 전에 자기를 넣는다",
           "type": "string"
+        },
+        "keep_game": {
+          "description": "UX16 E1: 실행이 끝나도 이 실행이 띄운 게임을 끄지 않는다 (runner는 띄울 때 game.kept 이벤트, 감독자는 실행 Job을 정리하지 않고 넘긴다). 없으면 false",
+          "type": "boolean"
         },
         "overlay": {
           "additionalProperties": {

@@ -14,6 +14,8 @@ export interface Automation {
   budget?: JobBudget;
   forbidden?: Forbidden[];
   format: "kookabug.automation/0";
+  screens?: ScreensPolicy;
+  test_accounts?: TestAccounts;
 }
 export interface AutoRepair {
   enabled?: boolean;
@@ -36,4 +38,16 @@ export interface ForbiddenTarget {
 export interface ForbiddenScreen {
   id: string;
   kind: "screen";
+}
+/**
+ * UX15: 화면 지도. auto_adopt = 탐색 세션이 저장한 화면을 바로 확정 지도에 반영한다(같은 화면이면 합친다, 사람 승격 확인 없음). 없으면 true. false면 확인 전 후보 → 승격 대화 상자
+ */
+export interface ScreensPolicy {
+  auto_adopt?: boolean;
+}
+/**
+ * UX14: 테스트 계정. self_create = 개발 서버처럼 새 계정을 바로 만들 수 있으면 Agent가 직접 만든다(kb_test_account_create — 이메일·전화 인증 가입은 하지 않고 묻는다). 없으면 true. false면 사람에게 계정 질문
+ */
+export interface TestAccounts {
+  self_create?: boolean;
 }

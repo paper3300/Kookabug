@@ -190,6 +190,8 @@ TOOLS = {
     "question.wait": "kb_question_wait",
     "job.progress": "kb_job_progress",
     "wiki.read": "kb_wiki_read",
+    # UX14: 테스트 계정 값 만들기
+    "test_account.create": "kb_test_account_create",
 }
 M8_B3 = {
     "adopt.request",
@@ -289,6 +291,8 @@ def test_method_table_matches_permission_table() -> None:
         "wiki.read",
         # UX11 A3: Agent 도구만
         "screens.link",
+        # UX14: Agent 도구만 (테스트 계정 값 만들기)
+        "test_account.create",
     }
     for row in table.values():
         for part in ("params", "result"):

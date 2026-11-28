@@ -12,9 +12,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Final
+from typing import Final, Literal
 
 from kookabug_core.engine.errors import EngineError
 
@@ -22,13 +22,24 @@ __all__ = [
     "KEYS",
     "KEY_UNKNOWN",
     "MOUSE_BUTTONS",
+    "TYPE_METHODS",
+    "CharKey",
+    "CharLayout",
     "KeyDef",
     "KeyUnknown",
+    "TypeMethod",
     "canonical_button",
     "canonical_key",
+    "char_keys",
     "key_def",
     "split_combo",
+    "us_char_key",
+    "vk_key_name",
 ]
+
+type TypeMethod = Literal["unicode", "keys"]
+TYPE_METHODS: Final[tuple[TypeMethod, ...]] = ("unicode", "keys")
+"""글자 입력 방법 (UX16 B): unicode = 글자 그대로(`KEYEVENTF_UNICODE`), keys = 글자마다 가상 키."""
 
 KEY_UNKNOWN: Final = "key_unknown"
 
@@ -191,6 +202,81 @@ def canonical_key(name: str) -> str:
 
 def key_def(name: str) -> KeyDef:
     return KEYS[canonical_key(name)]
+
+
+@dataclass(frozen=True, slots=True)
+class CharKey:
+    """글자 하나를 내는 키 (UX16 B): 정식 키 이름과 shift를 함께 누르는지."""
+
+    name: str
+    shift: bool = False
+
+
+type CharLayout = Callable[[str], CharKey | None]
+"""글자 → 키 (지금 자판). 키로 낼 수 없으면 None."""
+
+# 글자 키(이름 = 그 글자)와 space만 글자 입력에 쓴다 — 기능 키·숫자판은 쓰지 않는다
+_CHAR_KEY_NAMES: Final = frozenset(
+    [*(chr(c) for c in range(ord("a"), ord("z") + 1)), *"0123456789", *";=,-./`[\\]'", "space"]
+)
+_VK_NAMES: Final[Mapping[int, str]] = {KEYS[n].vk: n for n in sorted(_CHAR_KEY_NAMES)}
+_US_SHIFTED: Final[Mapping[str, str]] = {
+    **dict(zip("!@#$%^&*()", "1234567890", strict=True)),
+    "_": "-",
+    "+": "=",
+    "{": "[",
+    "}": "]",
+    "|": "\\",
+    ":": ";",
+    '"': "'",
+    "<": ",",
+    ">": ".",
+    "?": "/",
+    "~": "`",
+}
+
+
+def vk_key_name(vk: int) -> str | None:
+    """가상 키 코드 → 글자 입력에 쓰는 정식 키 이름 (글자 키·space만). 없으면 None."""
+    return _VK_NAMES.get(vk)
+
+
+def us_char_key(ch: str) -> CharKey | None:
+    """미국 자판 기준 글자 → 키 (자판을 모르는 가짜·없음 플랫폼과 검사용)."""
+    if ch == " ":
+        return CharKey("space")
+    if ch in _CHAR_KEY_NAMES:
+        return CharKey(ch)
+    if "A" <= ch <= "Z":
+        return CharKey(ch.lower(), shift=True)
+    base = _US_SHIFTED.get(ch)
+    return None if base is None else CharKey(base, shift=True)
+
+
+def char_keys(
+    text: str, layout: CharLayout = us_char_key, *, secret: bool = False
+) -> list[CharKey]:
+    """글자마다 키 (보내기 전에 한 줄 전체를 바꿔 본다). 키로 낼 수 없는 글자가 하나라도 있으면
+    아무것도 보내지 않도록 `key_unknown` — 그 글자를 알려 준다(비밀값이면 자리만)."""
+    found: list[CharKey] = []
+    bad: list[tuple[int, str]] = []
+    for i, ch in enumerate(text):
+        key = layout(ch)
+        if key is None:
+            bad.append((i + 1, ch))
+        else:
+            found.append(key)
+    if bad:
+        if secret:
+            where = ", ".join(str(i) for i, _ in bad)
+            what = f"비밀값의 {where}번째 글자"
+        else:
+            what = ", ".join(repr(ch) for ch in dict.fromkeys(ch for _, ch in bad))
+        raise KeyUnknown(
+            f"지금 자판의 키로 보낼 수 없는 글자: {what} — method unicode로 보내거나 키 입력"
+            "(kb_input_key)으로 나눠 보낸다"
+        )
+    return found
 
 
 def canonical_button(name: str) -> str:

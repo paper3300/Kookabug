@@ -5,6 +5,8 @@
 
 - 키: `keys.stroke`(가상 키 + 스캔 코드 + `KEYEVENTF_SCANCODE`, 확장 키 플래그)
 - 글자: UTF-16 코드 단위마다 `KEYEVENTF_UNICODE` 누르기·떼기. 비밀값도 여기까지만 온다
+- 키로 글자 (UX16 B, `tap`·`char_key`): 글자마다 지금 자판의 가상 키(+shift)를 누르기·떼기 한
+  묶음으로 `SendInput` 한 번에 — 돌아온 뒤에는 눌린 키가 없다
 - 마우스: `MOUSEEVENTF_ABSOLUTE|VIRTUALDESK` 정규화 좌표(가상 데스크톱 전체 0~65535). 누르기는 그
   점으로 옮기며 누른다. 휠은 한 칸 = `WHEEL_DELTA`(120), 양수 = 앞으로(위)
 - `SendInput`이 넣은 개수가 모자라면(0 포함) `OSError`. UIPI가 막은 입력은 개수가 줄지 않는다 —
@@ -37,6 +39,8 @@ from collections.abc import Callable, Sequence
 from typing import Final, NamedTuple
 
 from kookabug_core.inputs import ClientPoint, GuardedOp, InputDevice, PlatformUnavailable
+from kookabug_core.inputs.backends import TapIncomplete
+from kookabug_core.inputs.keys import CharKey, vk_key_name
 from kookabug_platform.dpi import per_monitor_v2_thread
 from kookabug_platform.errors import KEY_UNKNOWN, PlatformError
 from kookabug_platform.inputmark import KOOKABUG_INPUT_MARK
@@ -162,6 +166,21 @@ def send_inputs(inputs: Sequence[user32.INPUT]) -> int:
 
 type SendFn = Callable[[Sequence[user32.INPUT]], int]
 
+VK_CAPITAL: Final = 0x14
+
+
+def vk_key_scan(ch: str) -> int:
+    """`VkKeyScanExW` — 포그라운드 창 스레드의 자판 기준(없으면 이 스레드 자판). 낮은 바이트 =
+    가상 키, 높은 바이트 = shift(1)·ctrl(2)·alt(4)… 못 내는 글자는 -1."""
+    hwnd = user32.GetForegroundWindow()
+    thread = int(user32.GetWindowThreadProcessId(hwnd, None)) if hwnd else 0
+    layout = user32.GetKeyboardLayout(thread)
+    return int(user32.VkKeyScanExW(ch, layout))
+
+
+def caps_lock_on() -> bool:
+    return bool(int(user32.GetKeyState(VK_CAPITAL)) & 0x0001)
+
 
 class SendInputBackend:
     """SendInput 백엔드. `send`·`screen`은 검사가 바꿔 끼운다."""
@@ -173,9 +192,13 @@ class SendInputBackend:
         *,
         send: SendFn = send_inputs,
         screen: Callable[[], VirtualScreen] = virtual_screen,
+        scan: Callable[[str], int] = vk_key_scan,
+        caps: Callable[[], bool] = caps_lock_on,
     ) -> None:
         self._send_fn = send
         self._screen = screen
+        self._scan = scan
+        self._caps = caps
 
     @property
     def available(self) -> bool:
@@ -207,6 +230,53 @@ class SendInputBackend:
     def text(self, text: str) -> None:
         for pair in unicode_inputs(text):
             self._send(pair)
+
+    def tap(self, keys: Sequence[str], *, secret: bool = False) -> None:
+        """키들을 차례로 누르고 거꾸로 떼는 것을 `SendInput` **한 번**에 (UX16 B — 글자 하나 =
+        [shift↓, 키↓, 키↑, shift↑]). 일부만 들어가면 들어간 누르기를 하나씩 떼어 보고
+        `TapIncomplete`(떼지 못한 키 = `held`). `secret`은 이 백엔드에서는 쓰지 않는다."""
+        strokes = [stroke(k) for k in keys]
+        inputs = [key_input(s, up=False) for s in strokes]
+        inputs += [key_input(s, up=True) for s in reversed(strokes)]
+        sent = self._send_fn(inputs)
+        if sent == len(inputs):
+            return
+        why = last_error_text()
+        n = len(strokes)
+        # 앞 n개는 누르기, 뒤는 거꾸로 떼기: 들어간 누르기 중 들어간 떼기가 풀지 못한 키
+        downed = strokes[: min(max(sent, 0), n)]
+        released = max(0, sent - n)
+        held = downed[: len(downed) - released]
+        left: list[str] = []
+        for s in reversed(held):
+            try:
+                self._send([key_input(s, up=True)])
+            except OSError:
+                left.append(s.name)
+        raise TapIncomplete(
+            f"SendInput이 키 입력 {len(inputs)}개 중 {sent}개만 넣었다 ({why})",
+            list(reversed(left)),
+        )
+
+    def char_key(self, ch: str) -> CharKey | None:
+        """지금 자판(포그라운드 창 스레드의 자판)에서 글자 `ch`를 내는 키 (UX16 B). shift 말고
+        ctrl·alt가 필요하거나 글자 입력 키(글자·숫자·구두점·space)가 아니면 None."""
+        if len(ch) != 1 or ord(ch) > 0xFFFF:
+            return None
+        code = self._scan(ch) & 0xFFFF
+        if code == 0xFFFF:
+            return None
+        vk, state = code & 0xFF, code >> 8
+        if state & ~0x01:
+            return None  # ctrl·alt·한자 키가 필요한 글자
+        name = vk_key_name(vk)
+        if name is None:
+            return None
+        shift = bool(state & 0x01)
+        if 0x41 <= vk <= 0x5A and self._caps():
+            # Caps Lock이 켜져 있으면 shift가 글자 대소문자를 뒤집는다
+            shift = not shift
+        return CharKey(name, shift)
 
     def _send(self, inputs: Sequence[user32.INPUT]) -> None:
         sent = self._send_fn(inputs)

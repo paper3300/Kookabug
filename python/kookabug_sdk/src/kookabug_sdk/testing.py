@@ -167,8 +167,9 @@ class FakeInput:
     def key(self, key: str, *, hold_ms: int = 0) -> None:
         self._record(InputCall("key", (key,), {"hold_ms": hold_ms}))
 
-    def type_text(self, text: str | Secret) -> None:
-        self._record(InputCall("type_text", (text,)))
+    def type_text(self, text: str | Secret, *, method: str = "unicode") -> None:
+        kwargs = {} if method == "unicode" else {"method": method}
+        self._record(InputCall("type_text", (text,), kwargs))
 
 
 @dataclass(slots=True)
@@ -290,7 +291,15 @@ class FakeProcess:
         self._taken.add(pid)
         return pid
 
-    def launch(self, path: str, args: Sequence[str] = (), cwd: str | None = None) -> ProcessRef:
+    def launch(
+        self,
+        path: str,
+        args: Sequence[str] = (),
+        cwd: str | None = None,
+        *,
+        allow_multiple: bool = False,
+    ) -> ProcessRef:
+        del allow_multiple  # 가짜에는 기억한 게임이 없다
         pid = self._new_pid()
         self.launched.append((path, tuple(args), cwd))
         appeared = () if self._scenario is None else self._scenario.launch(path, args)

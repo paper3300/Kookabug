@@ -95,7 +95,9 @@ class InputSink(Protocol):
     ) -> None: ...
     def type_text(
         self, text: str | Secret, *, target: object | None = None, step: str | None = None
-    ) -> None: ...
+    ) -> None:
+        """`method="keys"`(UX16 B)는 키워드로 더 받는다 — 기본(unicode)이면 넘기지 않는다."""
+        ...
 
 
 class WindowState(Protocol):
@@ -326,5 +328,10 @@ class ServiceInput:
             with contextlib.suppress(Cancelled):
                 self._service.sink.release(key, target=target, step=self._step)
 
-    def type_text(self, text: str | Secret) -> None:
-        self._service.sink.type_text(text, target=self._target(), step=self._step)
+    def type_text(self, text: str | Secret, *, method: str = "unicode") -> None:
+        if method == "unicode":
+            self._service.sink.type_text(text, target=self._target(), step=self._step)
+            return
+        # 싱크(액터·장면)만 keys를 안다 — 기본 경로는 예전 모양 그대로 부른다
+        typer: Callable[..., None] = self._service.sink.type_text
+        typer(text, target=self._target(), step=self._step, method=method)

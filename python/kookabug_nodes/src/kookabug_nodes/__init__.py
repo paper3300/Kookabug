@@ -18,4 +18,5 @@ MODULES = (
     "kookabug_nodes.ocr",
     "kookabug_nodes.agent",
     "kookabug_nodes.qa",
+    "kookabug_nodes.net",
 )

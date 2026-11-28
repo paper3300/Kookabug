@@ -1,8 +1,10 @@
-"""daemon이 `app.launch`로 띄운 게임의 정리 (UX8 B).
+"""daemon이 `app.launch`로 띄운 게임의 정리 (UX8 B, UX13 B1).
 
-같은 주체(`job:<작업>`·`agent:<agent>`, `game_window.game_key`)가 전에 띄운 게임이 아직 살아
-있으면 새로 띄우기 전에 끝내고, 작업이 끝나면(정상·취소·실패 모두) 그 작업이 띄운 게임을 끝낸다.
-사람이 띄운 게임은 기억하지 않으므로 끝내지 않는다.
+같은 주체(`job:<작업>`·`agent:<agent>`·사람 `human`, `game_window.game_key`)가 전에 띄운 게임이
+아직 살아 있으면 새로 띄우기 전에 끝내고, 작업이 끝나면(정상·취소·실패 모두) 그 작업이 띄운 게임을
+끝낸다. UX13 B1부터는 다른 주체가 띄운 같은 실행 파일의 게임도 끝낸다(같은 게임은 하나만 — 다른
+작업·탐색이 쓰는 중이면 `game_in_use`). 그래프 실행은 Job 이름(`GAME_JOB_PREFIX`)으로 그 Job을
+열어 끝낸다(`kookabug_core.known_games`).
 
 **daemon이 띄운 프로세스만** 끝낸다: 띄울 때 멈춘 채(`CREATE_SUSPENDED`) 띄워 이 게임만의 Job에
 넣은 뒤 이어 돌린다 — 런처가 띄운 아래 프로세스도 처음부터 그 Job 안이다. 끝낼 때는 실행 Job
@@ -18,9 +20,12 @@ import contextlib
 import logging
 import subprocess
 import threading
+import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
+
+from kookabug_core.known_games import KnownGame, game_alive
 
 __all__ = ["GameStopFailed", "Launched", "LaunchedGames", "spawn_game"]
 
@@ -39,6 +44,21 @@ class Launched:
     job: Any = None
     """이 게임만의 Job (`kookabug_core.win.job.Job`). 넣지 못했으면 None."""
     fake: bool = False
+    executable: str = ""
+    """띄운 실행 파일 (UX13 B1 — 같은 게임 판단)."""
+
+    @property
+    def job_name(self) -> str | None:
+        """runner가 열어 끝낼 수 있는 Job 이름 (UX13 B1). 닫혔거나 없으면 None."""
+        job = self.job
+        if job is None or getattr(job, "closed", False):
+            return None
+        name = getattr(job, "name", None)
+        return name if isinstance(name, str) else None
+
+
+GAME_JOB_PREFIX = "kookabug-game-"
+"""daemon이 띄운 게임 Job 이름 앞부분 (UX13 B1 — 그래프 실행의 runner가 이름으로 열어 끝낸다)."""
 
 
 def spawn_game(argv: Sequence[str], cwd: str | None, flags: int) -> Launched:
@@ -62,7 +82,7 @@ def spawn_game(argv: Sequence[str], cwd: str | None, flags: int) -> Launched:
 
         ident = identify(proc.pid)
         created = None if ident is None else ident.created
-        job = Job.create(kill_on_close=False)
+        job = Job.create(f"{GAME_JOB_PREFIX}{uuid.uuid4().hex}", kill_on_close=False)
         try:
             job.assign(proc.pid)
         except OSError:
@@ -87,7 +107,7 @@ def spawn_game(argv: Sequence[str], cwd: str | None, flags: int) -> Launched:
             if job is not None:
                 job.close()
             raise
-    return Launched(proc.pid, created, job)
+    return Launched(proc.pid, created, job, executable=str(argv[0]) if argv else "")
 
 
 class LaunchedGames:
@@ -109,6 +129,36 @@ class LaunchedGames:
             except GameStopFailed:
                 log.warning("이전 게임 PID %d를 끝내지 못했다", old.pid, exc_info=True)
 
+    def items(self) -> list[tuple[str, Launched]]:
+        """(주체 키, 게임) 지금 기억 (UX13 B1)."""
+        with self._lock:
+            return list(self._by_key.items())
+
+    def pids(self, launched: Launched) -> set[int]:
+        """그 게임의 프로세스: 띄운 PID + 게임 Job 안 프로세스(런처가 띄운 실제 게임 포함)."""
+        out = {launched.pid}
+        job = launched.job
+        if job is not None and not getattr(job, "closed", False):
+            with contextlib.suppress(OSError):
+                out |= set(job.process_ids())
+        return out
+
+    def alive(self, launched: Launched) -> bool:
+        """그 게임이 아직 살아 있는가 (모르면 True)."""
+        if launched.fake:
+            return True
+        job = launched.job
+        if job is not None and not getattr(job, "closed", False):
+            try:
+                return bool(job.process_ids())
+            except OSError:
+                return True
+        if launched.created is None:
+            return False
+        return game_alive(
+            KnownGame("", launched.pid, str(launched.created), launched.executable or "?")
+        )
+
     def stop(self, key: str) -> int | None:
         """그 주체가 띄운 게임을 끝낸다. 살아 있던 것을 끝냈으면 그 PID, 이미 끝나 있었으면 None.
         끝내지 못했으면 `GameStopFailed` — 소유 기록은 그대로 남는다(다시 시도할 수 있게)."""
@@ -121,6 +171,11 @@ class LaunchedGames:
             if self._by_key.get(key) is launched:
                 del self._by_key[key]
         return launched.pid if stopped else None
+
+    def end(self, launched: Launched) -> bool:
+        """기억하지 않은 게임 하나를 끝낸다 (UX16 — 넘기지 않는 keep_game 게임). `_stop`과 같다:
+        끝냈으면 True, 이미 끝나 있었으면 False, 끝내지 못했으면 `GameStopFailed`."""
+        return self._stop(launched)
 
     def _stop(self, launched: Launched) -> bool:
         """끝냈으면 True, 이미 끝나 있었으면 False, 끝내지 못했으면 `GameStopFailed`."""

@@ -52,6 +52,7 @@ import {
   activityLive,
   activityTime,
   collapseActivity,
+  activityFailed,
   lastScreenText,
   mergeActivity,
   progressText,
@@ -171,6 +172,8 @@ function Setting({ setting }: { setting: SettingProposal }) {
  */
 function CredentialQuestion({ u }: { u: Unknown }) {
   const keys = u.secret_keys ?? [];
+  const optional = (u.optional_keys ?? []).filter((k) => keys.includes(k));
+  const renew = (u.renew_keys ?? []).filter((k) => keys.includes(k));
   return (
     <li className={css.question} data-unknown={u.id} data-kind="credential">
       <span className={css.kind} data-kind="question">
@@ -178,14 +181,16 @@ function CredentialQuestion({ u }: { u: Unknown }) {
       </span>
       <span className={css.itemBody}>
         <span>{u.question}</span>
-        {keys.length > 0 && <span className={`${css.muted} ${css.mono}`}>키: {keys.join(", ")}</span>}
+        {keys.length > 0 && (
+          <span className={`${css.muted} ${css.mono}`}>키: {keys.map((k) => (optional.includes(k) ? `${k}(선택)` : k)).join(", ")}</span>
+        )}
         <span className={css.muted}>값은 Windows 자격 증명 관리자에만 저장돼요. 보고·위키에는 남지 않아요.</span>
       </span>
       <button
         type="button"
         className={css.button}
         data-part="register-credential"
-        onClick={() => void openCredentialStep({ unknown: u.id, rev: u.rev, keys, question: u.question })}
+        onClick={() => void openCredentialStep({ unknown: u.id, rev: u.rev, keys, optional, renew, question: u.question })}
       >
         테스트 계정 등록
       </button>
@@ -525,7 +530,7 @@ export function Activity({ job, state }: { job: string; state: string }) {
             .map((e) => (
               <li key={e.seq} data-tool={e.tool} data-result={e.result} className={css.activityRow}>
                 <span className={css.mono}>{activityTime(e.at)}</span>
-                <span data-fail={e.result !== "ok"}>
+                <span data-fail={activityFailed(e.result)}>
                   {e.text}
                   {e.count > 1 && <span className={css.muted}> ×{e.count}</span>}
                 </span>

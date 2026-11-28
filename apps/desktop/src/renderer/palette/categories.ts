@@ -36,6 +36,7 @@ export const CORE_CATEGORIES: Readonly<Record<string, CategoryInfo>> = {
   graph: { group: "흐름", head: "neutral" },
   value: { group: "흐름", head: "neutral" },
   log: { group: "흐름", head: "neutral" },
+  net: { group: "흐름", head: "neutral" },
   test: { group: "판정", head: "neutral" },
   agent: { group: "Agent", head: "purple" },
 };

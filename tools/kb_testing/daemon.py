@@ -54,12 +54,23 @@ def make_workspace(root: Path, data: Mapping[str, Any] | None = None) -> Path:
     return root.resolve()
 
 
-def copy_sample_workspace(dest: Path) -> Path:
-    """예제 워크스페이스(`fixtures/sample-game/workspace`) 사본 (`runs/`·`.kookabug/` 제외)."""
+def copy_sample_workspace(dest: Path, *, auto_adopt: bool = False) -> Path:
+    """예제 워크스페이스(`fixtures/sample-game/workspace`) 사본 (`runs/`·`.kookabug/` 제외).
+
+    화면 자동 반영(`automation.screens.auto_adopt`, UX15 — 제품 기본 켬)은 사본에서 기본 끔이다:
+    UX15 전 검사는 확인 전 후보 → 사람 승격 흐름을 본다. 자동 반영 검사는 `auto_adopt=True`."""
     from kb_testing.packaging import REPO_ROOT
 
     source = REPO_ROOT / "fixtures" / "sample-game" / "workspace"
     shutil.copytree(source, dest, ignore=shutil.ignore_patterns("runs", ".kookabug"))
+    config_path = dest / "kookabug.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    automation: dict[str, Any] = dict(
+        config.get("automation") or {"format": "kookabug.automation/0"}
+    )
+    automation["screens"] = {"auto_adopt": auto_adopt}
+    config["automation"] = automation
+    config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
     return dest.resolve()
 
 

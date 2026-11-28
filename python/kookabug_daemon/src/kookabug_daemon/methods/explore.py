@@ -11,11 +11,11 @@ import asyncio
 from typing import Any, Final
 
 from kookabug_core.workspace import Workspace
-from kookabug_daemon.explore import DEFAULT_MAX_STEPS, check_texts, job_secrets
+from kookabug_daemon.explore import DEFAULT_MAX_STEPS, ExploreSession, check_texts, job_secrets
 from kookabug_daemon.methods import Call, MethodSpec
 from kookabug_daemon.protocol import InvalidParams, RequestFailed
 
-__all__ = ["METHODS"]
+__all__ = ["METHODS", "open_implicit"]
 
 _LIMITS: Final = {"title": 200, "goal": 1000, "window": 200}
 _ID_MAX: Final = 200
@@ -68,6 +68,8 @@ def _start(call: Call) -> dict[str, Any]:
         if v
     ]
     check_texts(texts, job_secrets(call.daemon))
+    # UX16 D1: 세션 없이 걸어 자동으로 연 세션은 닫고 새로 연다 (직접 연 세션이면 explore_active)
+    call.daemon.explore.end_implicit(call.connection)
     session = call.daemon.explore.start(
         call.connection,
         agent_id,
@@ -84,6 +86,30 @@ def _start(call: Call) -> dict[str, Any]:
         if len(found) == 1:
             call.daemon.game.remember(call.principal, found[0])
     return {"session": session.id, "folder": session.rel, "max_steps": session.max_steps}
+
+
+def open_implicit(
+    call: Call, window: str, replaced: dict[str, str] | None = None
+) -> tuple[ExploreSession | None, bool]:
+    """UX16 D1: 탐색 세션 없이 입력 있는 걸음을 부른 Agent 연결에 자동 기록 세션을 연다 (막히는
+    호출). (세션, 이번에 열었나). 에이전트 식별자가 세션 기록 형식에 맞지 않으면 열지 않는다.
+    `replaced`는 이 걸음이 먼저 닫은 자동 세션 (예산 다 씀·걸음 없음 — 결과 안내)."""
+    if call.principal.kind != "agent":
+        return None, False
+    agent_id = call.principal.id
+    if len(agent_id) > _ID_MAX or not agent_id.isprintable():
+        return call.daemon.explore.get(call.connection), False
+    client = "".join(ch for ch in call.daemon.connection_name(call.connection) if ch.isprintable())
+    client = client[:_ID_MAX]
+    texts = [
+        (n, v)
+        for n, v in (("window", window), ("agent.id", agent_id), ("agent.client", client))
+        if v
+    ]
+    check_texts(texts, job_secrets(call.daemon))
+    return call.daemon.explore.open_implicit(
+        call.connection, agent_id, client, window, replaced=replaced
+    )
 
 
 def _end(call: Call) -> dict[str, Any]:

@@ -187,6 +187,10 @@ export interface CtxInputScrollParams {
  */
 export interface CtxInputTypeTextParams {
   invoke: InvokeId;
+  /**
+   * UX16: unicode(기본) 또는 keys(글자마다 가상 키)
+   */
+  method?: "keys" | "unicode";
   text: WireValue;
 }
 /**
@@ -261,6 +265,10 @@ export interface CtxProcessFindWindowParams {
  * via the `definition` "CtxProcessLaunchParams".
  */
 export interface CtxProcessLaunchParams {
+  /**
+   * UX13 B2: 기억한 같은 게임을 끝내지 않고 하나 더 띄운다. 없으면 false
+   */
+  allow_multiple?: boolean;
   args: string[];
   cwd: string | null;
   invoke: InvokeId;
@@ -660,6 +668,26 @@ export interface RunSpec {
    */
   frame_output_refs?: number;
   /**
+   * UX13 B1: daemon이 기억하는 게임(앱·Agent·작업이 띄운 것). 실행이 같은 실행 파일을 띄우기 직전에 끝낸다(allow_multiple이면 그대로). in_use면 끄지 않고 game_in_use. 없으면 빈 목록
+   */
+  games?: {
+    /**
+     * 프로세스 생성 시각 (FILETIME 10진, 모르면 빈 글)
+     */
+    created: string;
+    executable: string;
+    in_use?: boolean;
+    /**
+     * 이 게임만의 이름 있는 Job (런처가 띄운 아래 프로세스까지)
+     */
+    job?: string;
+    /**
+     * 주체 키: human · agent:<id> · job:<작업>
+     */
+    owner: string;
+    pid: number;
+  }[];
+  /**
    * 실행할 테스트 그래프 (워크스페이스 기준 경로)
    */
   graph: string;
@@ -677,6 +705,10 @@ export interface RunSpec {
    * 감독자가 만든 실행 Job 이름. runner는 어떤 자식도 띄우기 전에 자기를 넣는다
    */
   job_name: string;
+  /**
+   * UX16 E1: 실행이 끝나도 이 실행이 띄운 게임을 끄지 않는다 (runner는 띄울 때 game.kept 이벤트, 감독자는 실행 Job을 정리하지 않고 넘긴다). 없으면 false
+   */
+  keep_game?: boolean;
   /**
    * M8 3.6: 스냅샷 덧씌움 (워크스페이스 기준 경로 → 감독자가 시작 때 실행 폴더에 고정한 바이트). 스냅샷은 이 경로를 원본 대신 이 바이트로 복사한다
    */

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Final
@@ -37,6 +38,8 @@ METHOD_NOT_FOUND: Final = -32601
 INVALID_PARAMS: Final = -32602
 INTERNAL_ERROR: Final = -32603
 WORKERS: Final = 4
+HEARTBEAT_S: Final = 20.0
+"""긴 도구 호출 진행 알림 간격 (클라이언트가 progressToken을 줄 때만)."""
 
 INSTRUCTIONS: Final = (
     "Kookabug 워크스페이스 도구. kb_project_info로 시작하고, 필요한 툴셋은 kb_toolset_enable로 "
@@ -55,6 +58,7 @@ class McpServer:
         self.link = link
         self.protocol: str | None = None
         self._pool = ThreadPoolExecutor(WORKERS, thread_name_prefix="mcp-tool")
+        self.heartbeat_s = HEARTBEAT_S
         self._validators: dict[str, Draft202012Validator] = {}
 
     # ---------------------------------------------------------------- 주 루프
@@ -151,16 +155,48 @@ class McpServer:
                 )
                 return
             before = self.link.toolsets
+            stop = self._heartbeat(params)
             try:
                 result = call_tool(self.link, tool, args)
             except ToolError as exc:
                 result = error_result(exc.code, exc.message, **exc.data)
+            finally:
+                stop.set()
             self._result(request_id, result)
             if self.link.toolsets != before:
                 self.channel.send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
         except Exception:
             log.exception("도구 호출 처리 중 오류")
             self._error(request_id, INTERNAL_ERROR, "도구 호출 처리 중 shim 내부 오류")
+
+    def _heartbeat(self, params: Mapping[str, Any]) -> threading.Event:
+        """클라이언트가 `_meta.progressToken`을 주면 긴 도구 호출(실행·질문 기다리기, 최대 10분)
+        동안 `notifications/progress`를 주기적으로 보낸다 (UX16 A1 — 진행 알림으로 시간 제한을
+        늦추는 클라이언트용). 돌려준 이벤트를 set하면 멈춘다."""
+        stop = threading.Event()
+        meta = params.get("_meta")
+        token = meta.get("progressToken") if isinstance(meta, dict) else None
+        if not isinstance(token, str | int) or isinstance(token, bool):
+            return stop
+
+        def beat() -> None:
+            count = 0
+            while not stop.wait(self.heartbeat_s):
+                count += 1
+                self.channel.send(
+                    {
+                        "jsonrpc": "2.0",
+                        "method": "notifications/progress",
+                        "params": {
+                            "progressToken": token,
+                            "progress": count,
+                            "message": "기다리는 중",
+                        },
+                    }
+                )
+
+        threading.Thread(target=beat, name="mcp-progress", daemon=True).start()
+        return stop
 
     # ---------------------------------------------------------------- 보내기
 

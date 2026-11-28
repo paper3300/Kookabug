@@ -20,6 +20,7 @@ from kookabug_core import adopt as rules
 from kookabug_core import playbooks
 from kookabug_core.agent_job import activity, jobdir
 from kookabug_core.agent_job import report as reports
+from kookabug_core.knowledge import wiki_index
 from kookabug_core.knowledge.formats import KnowledgeError
 from kookabug_core.knowledge.sources import check_sources, source_path, sources_of
 from kookabug_core.workspace import Workspace
@@ -352,6 +353,8 @@ def _qa_info_sync(call: Call) -> dict[str, Any]:
         "cheats": workspace.cheats_policy(),
         "warnings": warnings,
         "job": None if job is None else call.daemon.jobs.describe(job),
+        # UX16 C2: 앞 작업이 남긴 위키 페이지 (첫 호출에서 관련 페이지가 있다는 것을 알게)
+        "wiki": wiki_index.pages(call.daemon.root),
     }
 
 

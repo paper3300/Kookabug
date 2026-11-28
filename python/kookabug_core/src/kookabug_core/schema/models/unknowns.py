@@ -10,7 +10,12 @@ class UnknownAnswer(BaseModel):
         extra="forbid",
     )
     at: Annotated[str, Field(max_length=40, min_length=1)]
-    by: Literal["human"]
+    by: Annotated[
+        Literal["agent", "human"],
+        Field(
+            description="human = 사람이 답함. agent = UX14: Agent가 테스트 계정을 직접 만들어 credential 질문을 닫음(그 경우만)"
+        ),
+    ]
     text: Annotated[str, Field(max_length=4000, min_length=1)]
 
 
@@ -18,8 +23,22 @@ class Block(RootModel[str]):
     root: Annotated[str, Field(max_length=200, min_length=1)]
 
 
+class OptionalKey(RootModel[str]):
+    root: Annotated[
+        str,
+        Field(max_length=128, min_length=1, pattern="^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*$"),
+    ]
+
+
 class Option(RootModel[str]):
     root: Annotated[str, Field(max_length=200, min_length=1)]
+
+
+class RenewKey(RootModel[str]):
+    root: Annotated[
+        str,
+        Field(max_length=128, min_length=1, pattern="^[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)*$"),
+    ]
 
 
 class SecretKey(RootModel[str]):
@@ -48,8 +67,22 @@ class Unknown(BaseModel):
             description="UX5: 질문 종류. credential = 테스트 계정이 필요함 (글 답 없이 사람이 비밀값을 등록한다, 값은 남지 않는다). 없으면 question"
         ),
     ] = None
+    optional_keys: Annotated[
+        list[OptionalKey] | None,
+        Field(
+            description="UX13 credential: secret_keys 중 있으면 쓰는(선택) 키 — 사람이 비워 두고 등록할 수 있다. 나머지 키는 필수. 없으면 전부 필수(옛 질문)",
+            max_length=10,
+        ),
+    ] = None
     options: Annotated[list[Option] | None, Field(max_length=20)] = None
     question: Annotated[str, Field(max_length=4000, min_length=1)]
+    renew_keys: Annotated[
+        list[RenewKey] | None,
+        Field(
+            description="UX14 credential: 저장된 값이 있어도 쓸 수 없어 새 값을 받아야 하는 키 (Agent가 직접 만들었지만 로그인에 실패한 키 등). secret_keys 안. 등록 화면은 이 키에 새 값이 있어야 등록이 켜진다",
+            max_length=10,
+        ),
+    ] = None
     rev: Annotated[int, Field(ge=1)]
     secret_keys: Annotated[
         list[SecretKey] | None,

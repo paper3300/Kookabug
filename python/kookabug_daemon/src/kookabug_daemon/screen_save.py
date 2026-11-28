@@ -59,11 +59,14 @@ if TYPE_CHECKING:
 __all__ = [
     "SHOT_SIDE",
     "add_moves",
+    "adopted_ids",
     "arrival",
     "disconnected",
     "identify",
+    "judgeable",
     "link",
     "relocate",
+    "retarget",
     "save",
     "specificity",
 ]
@@ -136,13 +139,105 @@ def _reader(daemon: Any) -> Any:
 # ---------------------------------------------------------------- 식별
 
 
+def adopted_ids(root: Path, session_id: str) -> dict[str, str]:
+    """이 세션에서 자동 반영한 후보 키 → 확정 화면 ID (UX15 — 후보 원본이 남아 있는 것)."""
+    path = root / SCREENS_DIR / EXPLORED_DIR / session_id / EXPLORE_FILE
+    data = _read_json(path) or {}
+    promoted = data.get("promoted")
+    adopted = data.get("adopted")
+    if not isinstance(promoted, dict) or not isinstance(adopted, dict):
+        return {}
+    return {
+        str(k): str(v)
+        for k, v in cast(dict[str, Any], promoted).items()
+        if isinstance(v, str) and k in adopted
+    }
+
+
+def _key_free(root: Path, session: ExploreSession, key: str) -> bool:
+    """확정 화면 ID와 같은 후보 키를 확인 없이 저장해도 되는가: 이 세션이 그 키를 그 ID로 자동
+    반영했거나, 자동 반영이 켜져 있고 이 세션에 그 키 후보가 이미 있다(그때 받아들인 것 — 반영이 갈
+    곳을 정한다). 정책 끔은 옛 규칙."""
+    from kookabug_daemon.screen_adopt import enabled
+
+    if adopted_ids(root, session.id).get(key) == key:
+        return True
+    card = root / SCREENS_DIR / EXPLORED_DIR / session.id / f"{key}{SUFFIX}"
+    return card.is_file() and enabled(root)
+
+
+def _same_key_refused(key: str) -> RequestFailed:
+    return RequestFailed(
+        "screen_exists",
+        f"확정 화면 '{key}'이(가) 이미 있다 — 같은 화면이 아니거나 같은지 판정하지 못했다. 다른 "
+        "화면이면 다른 키를 쓴다(같은 화면이면 그 화면의 판정 조건이 보이는 정지 화면으로 "
+        "저장한다)",
+    )
+
+
+def _same_as_staged(
+    daemon: Any,
+    session: ExploreSession,
+    key: str,
+    params: Mapping[str, Any],
+    detect: Mapping[str, Any],
+    staging: Path,
+    shot: Mapping[str, Any] | None,
+) -> bool:
+    """저장하려는 후보(스테이징 파일)가 다른 세션 확정 화면 `key`와 같은 화면인가 (UX15 검수 1
+    High — 같으면 자동 반영이 합치고, 아니면 키를 막아 `_2`·모호한 `to`가 생기지 않게)."""
+    from kookabug_daemon.screen_adopt import same_as
+
+    if shot is None or not detect:
+        return False
+    root: Path = daemon.root
+    staged = staging.relative_to(root).as_posix()
+    final = f"{session.rel}/targets/{key}/"
+    temp: dict[str, Any] = {}
+    for group, items in detect.items():
+        temp[group] = [
+            {"$target": f"{staged}/{item['$target'][len(final) :]}"}
+            if isinstance(item.get("$target"), str) and item["$target"].startswith(final)
+            else dict(item)
+            for item in cast(list[dict[str, Any]], items)
+        ]
+    doc: dict[str, Any] = {
+        "format": "kookabug.screen/1",
+        "kind": params.get("kind") or "screen",
+        "detect": temp,
+        "shot": {**shot, "image": f"{staged}/{key}.shot.png"},
+    }
+    try:
+        screen = parse_screen(doc, f"{staged}/{key}{SUFFIX}")
+    except ScreenFileError:
+        return False
+    return same_as(daemon, screen, key) is True
+
+
 def _candidates_for(
     workspace: Workspace, session: ExploreSession | None
 ) -> list[tuple[str, str, str, ScreenDef]]:
-    """(node, id 또는 key, state, 화면) — 확정 화면 + 자기 세션 후보."""
+    """(node, id 또는 key, state, 화면) — 확정 화면 + 자기 세션 후보. 이 세션이 자동 반영한 확정
+    화면은 빼고 그 후보로 본다 (UX15 — 세션은 자기 후보 키로 이어 간다, 반영은 저장 때 따라간다)."""
     out: list[tuple[str, str, str, ScreenDef]] = []
+    mine = (
+        [
+            c
+            for c in explored_candidates(workspace)
+            if c.session == session.id and c.placement == "session" and c.screen is not None
+        ]
+        if session is not None
+        else []
+    )
+    ids = adopted_ids(workspace.root, session.id) if session is not None else {}
+    # `of` 카드(확정 화면에서 나가는 이동만)는 판정 조건이 없다 — 그 확정 화면은 그대로 본다
+    mirrored = {
+        ids[c.key]
+        for c in mine
+        if c.key in ids and c.screen and c.screen.of is None and c.screen.detect()
+    }
     for sid, paths in sorted(screen_index(workspace).items()):
-        if len(paths) != 1:
+        if len(paths) != 1 or sid in mirrored:
             continue
         path = workspace.resolve(paths[0])
         if path is None:
@@ -151,10 +246,9 @@ def _candidates_for(
             out.append((sid, sid, "confirmed", read_screen_file(path, paths[0])))
         except ScreenFileError:
             continue
-    if session is not None:
-        for c in explored_candidates(workspace):
-            if c.session == session.id and c.placement == "session" and c.screen is not None:
-                out.append((f"x:{c.session}/{c.key}", c.key, "explored", c.screen))
+    for c in mine:
+        assert c.screen is not None
+        out.append((f"x:{c.session}/{c.key}", c.key, "explored", c.screen))
     return out
 
 
@@ -201,6 +295,17 @@ def identify(
             unknown.append(entry)
     matches.sort(key=specificity)  # 안정 정렬 — 같으면 지금 순서 (UX11 A2)
     return {"matches": matches, "unknown": unknown, "checked": checked, "problems": problems}
+
+
+def judgeable(daemon: Any, session: ExploreSession | None, ref: tuple[str, str]) -> bool:
+    """그 화면(`(confirmed|explored, id|key)`)이 판별 대상인가 — 판정 조건이 있는 카드 (UX16 검수
+    1 High: 조건 없는 카드는 프레임에서 확인할 수 없으므로 판별이 없다고 출발을 버리지 않는다).
+    못 찾으면 False."""
+    workspace = Workspace.open(daemon.root)
+    for _, name, state, screen in _candidates_for(workspace, session):
+        if (state, name) == ref:
+            return bool(screen.detect())
+    return False
 
 
 def specificity(match: Mapping[str, Any]) -> tuple[int, int]:
@@ -335,6 +440,19 @@ def _moves(
     return out
 
 
+def _collapse(doc: dict[str, Any]) -> None:
+    """점 클릭 = 요소 클릭 (UX15 C): 점이 요소 rect 안이고 도착이 같은 요소 클릭 이동이 있으면 점
+    이동을 그 요소 이동에 합친다 (후보 카드 — 에이전트가 쓴 것)."""
+    from kookabug_core.screen_moves import collapse_points, element_rects
+
+    moves = [m for m in cast(list[Any], doc.get("moves") or []) if isinstance(m, dict)]
+    if not moves:
+        return
+    rects = element_rects(cast(list[Any], doc.get("elements") or []))
+    kept, _ = collapse_points(cast(list[dict[str, Any]], moves), rects)
+    doc["moves"] = kept
+
+
 def _merge_moves(old: Sequence[Any], new: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     merged = [dict(cast(dict[str, Any], m)) for m in old if isinstance(m, dict)]
     for move in new:
@@ -390,12 +508,19 @@ def save(call: Any, frame: EditorFrame, session: ExploreSession) -> dict[str, An
 
     workspace = Workspace.open(root)
     confirmed = screen_index(workspace)
-    if key in confirmed:
-        raise RequestFailed("screen_exists", f"확정 화면 '{key}'이(가) 이미 있다 (다른 키를 쓴다)")
     of = params.get("of")
     if of is not None and (not isinstance(of, str) or of not in confirmed):
         raise _bad(_of_message(of))
     conditions = _conditions(params, frame)
+    # 다른 세션 확정 화면 ID와 같은 키 (UX15 검수 1 High): 자동 반영이 켜져 있고 그 화면과 같은
+    # 화면일 때만 받는다(반영이 합친다). 다른 화면·판정 못 함·정책 끔은 옛 규칙(다른 키를 쓴다)
+    must_match = False
+    if key in confirmed and not _key_free(root, session, key):
+        from kookabug_daemon.screen_adopt import enabled
+
+        if not enabled(root) or not conditions:
+            raise _same_key_refused(key)
+        must_match = True
     guard: FrameGuard = daemon.guard
     verdict = guard.effective(frame)
     if conditions and not verdict.clear:
@@ -441,10 +566,22 @@ def save(call: Any, frame: EditorFrame, session: ExploreSession) -> dict[str, An
                 "client_size": [frame.width, frame.height],
                 "scale": round(min(1.0, SHOT_SIDE / max(frame.width, frame.height)), 4),
             }
+        if must_match and not _same_as_staged(daemon, session, key, params, detect, staging, shot):
+            raise _same_key_refused(key)
         # 2) 게시 (screens.lock → 세션 잠금): 기존 파일 읽기·합치기·게시만
         with write_lock(root, session):
             parsed = _commit(
-                params, session, key, rel, detect, shot, elements, moves, publish, root
+                params,
+                session,
+                key,
+                rel,
+                detect,
+                shot,
+                elements,
+                moves,
+                publish,
+                root,
+                same_checked=must_match,
             )
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -568,6 +705,7 @@ def add_moves(
             for m in shaped
         ]
         doc["moves"] = _merge_moves(old_moves, shaped)
+        _collapse(doc)
         try:
             parse_screen(doc, rel)
         except ScreenFileError:
@@ -808,6 +946,79 @@ def relocate(
     return out, kept
 
 
+def retarget(daemon: Any, session: ExploreSession, key: str, frame_id: str) -> list[dict[str, Any]]:
+    """도착 고치기 (UX15 E): 방금 `frame_id` 정지 화면으로 저장한 후보 `key`가, 그 정지 화면에
+    도착한 최근 자동 기록 이동의 도착 화면보다 더 구체적이면 그 이동의 도착을 `key`로 고친다.
+    도착할 때 이 화면 카드가 아직 없어 덜 구체적인 화면(로그인 전 타이틀 등)으로 잡힌 것이다
+    (실측: 로그인 팝업 [확인] → 로그인된 타이틀이 타이틀로 남음). 카드의 이동이 기록 그대로일
+    때만 고친다(사람이 고친 이동은 그대로)."""
+    workspace = Workspace.open(daemon.root)
+    card = _screen_of(workspace, session, ("explored", key))
+    if card is None or card.of is not None or not card.detect():
+        return []
+    mine = specificity({"kind": card.kind, "conditions": len(card.detect())})
+    out: list[dict[str, Any]] = []
+    for rec in session.recorded_moves():
+        old = rec.move.get("to")
+        if rec.arrival != frame_id or not isinstance(old, str) or old == key:
+            continue
+        if rec.origin == ("explored", key):
+            continue
+        prior = _screen_of(workspace, session, ("explored", old)) or _screen_of(
+            workspace, session, ("confirmed", old)
+        )
+        if prior is None or mine >= specificity(
+            {"kind": prior.kind, "conditions": len(prior.detect())}
+        ):
+            continue  # 옛 도착 카드를 못 읽으면 비교 근거가 없다 (검수 1 Low 3)
+        fixed = {**rec.move, "to": key}
+        if _swap_move(daemon, session, rec.card, rec.move, fixed):
+            rec.move = fixed
+            out.append({"from": rec.origin[1], "old": old, "to": key})
+    return out
+
+
+def _swap_move(
+    daemon: Any,
+    session: ExploreSession,
+    card: str,
+    expected: Mapping[str, Any],
+    fixed: Mapping[str, Any],
+) -> bool:
+    """카드의 이동 `expected`(그대로일 때만)를 `fixed`로 바꾼다. 같은 이동이 이미 있으면 빼기만."""
+    root: Path = daemon.root
+    session_parts = (SCREENS_DIR, EXPLORED_DIR, session.id)
+    rel = f"{session.rel}/{card}{SUFFIX}"
+    from kookabug_core.screen_promote import PromoteError, ensure_clear
+
+    with write_lock(root, session):
+        try:
+            ensure_clear(root)
+        except PromoteError:
+            return False
+        folder = plain_path(root, session_parts)
+        path = plain_path(root, (*session_parts, f"{card}{SUFFIX}"), within=folder)
+        doc = _read_json(path)
+        if doc is None:
+            return False
+        moves = [dict(m) for m in cast(list[Any], doc.get("moves") or []) if isinstance(m, dict)]
+        index = next((i for i, m in enumerate(moves) if m == dict(expected)), None)
+        if index is None:
+            return False
+        if any(m.get("via") == fixed.get("via") and m.get("to") == fixed.get("to") for m in moves):
+            del moves[index]
+        else:
+            moves[index] = dict(fixed)
+        doc["moves"] = moves
+        try:
+            parse_screen(doc, rel)
+            write_atomic(path, json.dumps(doc, ensure_ascii=False, indent=1).encode("utf-8"))
+        except ScreenFileError, DocumentError:
+            return False
+    daemon.explore.changed()
+    return True
+
+
 def _kept(rec: RecordedMove, reason: str) -> dict[str, Any]:
     return {"from": rec.origin[1], "to": rec.move.get("to"), "reason": reason}
 
@@ -908,9 +1119,12 @@ def _commit(
     moves: list[dict[str, Any]],
     publish: list[tuple[Path, tuple[str, ...]]],
     root: Path,
+    *,
+    same_checked: bool = False,
 ) -> ScreenDef:
     """잠금 안: 기존 카드를 읽어 합치고, 준비한 파일을 게시하고, 카드를 원자 교체한다. 쓰는 경로는
-    모두 세션 폴더 실경로 아래이고 경로 조각에 링크·정션이 없어야 한다 (B2b Mid 1)."""
+    모두 세션 폴더 실경로 아래이고 경로 조각에 링크·정션이 없어야 한다 (B2b Mid 1). `same_checked`면
+    잠금 밖에서 같은 키 확정 화면과 같은 화면임을 확인했다."""
     session_parts = (SCREENS_DIR, EXPLORED_DIR, session.id)
     folder = plain_path(root, session_parts)
     path = plain_path(root, (*session_parts, f"{key}{SUFFIX}"), within=folder)
@@ -924,8 +1138,8 @@ def _commit(
     # 잠금 밖 준비 동안 사람이 같은 키를 확정 화면으로 승격했을 수 있다 (CLI·daemon 승격, R4):
     # 잠금 안에서 다시 본다
     confirmed = screen_index(Workspace.open(root))
-    if key in confirmed:
-        raise RequestFailed("screen_exists", f"확정 화면 '{key}'이(가) 이미 있다 (다른 키를 쓴다)")
+    if key in confirmed and not same_checked and not _key_free(root, session, key):
+        raise _same_key_refused(key)
     of = params.get("of")
     if of is not None and of not in confirmed:
         raise _bad(_of_message(of))
@@ -945,6 +1159,8 @@ def _commit(
         doc["elements"] = elements
     if moves:
         doc["moves"] = _merge_moves(cast(list[Any], doc.get("moves") or []), moves)
+    if moves or "elements" in params:
+        _collapse(doc)
     if detect:
         doc["detect"] = dict(detect)
     if shot is not None:

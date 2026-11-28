@@ -30,11 +30,17 @@ export function missingBlocks(config: Record<string, unknown>): MissingBlocks {
 export function automationDefault(effective: Record<string, unknown>): Record<string, unknown> {
   const repair = (effective.auto_repair ?? {}) as Record<string, unknown>;
   const budget = (effective.budget ?? {}) as Record<string, unknown>;
+  const accounts = (effective.test_accounts ?? {}) as Record<string, unknown>;
+  const screens = (effective.screens ?? {}) as Record<string, unknown>;
   return {
     format: "kookabug.automation/0",
     auto_repair: { ...repair, enabled: repair.enabled ?? true, scope: repair.scope ?? ["tests/"] },
     forbidden: [...FORBIDDEN_DEFAULT],
     budget: { minutes: budget.minutes ?? BUDGET_DEFAULT.minutes, runs: budget.runs ?? BUDGET_DEFAULT.runs },
+    // UX14: Agent가 테스트 계정 직접 만들기 (기본 켬)
+    test_accounts: { self_create: accounts.self_create ?? true },
+    // UX15: 탐색이 저장한 화면을 바로 지도에 반영 (기본 켬)
+    screens: { auto_adopt: screens.auto_adopt ?? true },
   };
 }
 

@@ -471,8 +471,11 @@ class _RemoteInput:
     def key(self, key: str, *, hold_ms: int = 0) -> None:
         self._ctx.call("ctx.input.key", {"key": key, "hold_ms": hold_ms})
 
-    def type_text(self, text: str | Secret) -> None:
-        self._ctx.call("ctx.input.type_text", {"text": encode(text)})
+    def type_text(self, text: str | Secret, *, method: str = "unicode") -> None:
+        params: dict[str, Any] = {"text": encode(text)}
+        if method != "unicode":
+            params["method"] = method
+        self._ctx.call("ctx.input.type_text", params)
 
 
 class _RemoteVision:
@@ -553,8 +556,17 @@ class _RemoteProcess:
     def __init__(self, ctx: WorkerContext) -> None:
         self._ctx = ctx
 
-    def launch(self, path: str, args: Sequence[str] = (), cwd: str | None = None) -> ProcessRef:
-        params = {"path": path, "args": list(args), "cwd": cwd}
+    def launch(
+        self,
+        path: str,
+        args: Sequence[str] = (),
+        cwd: str | None = None,
+        *,
+        allow_multiple: bool = False,
+    ) -> ProcessRef:
+        params: dict[str, Any] = {"path": path, "args": list(args), "cwd": cwd}
+        if allow_multiple:
+            params["allow_multiple"] = True
         return self._ctx.returned(
             self._ctx.call("ctx.process.launch", params), "process", ProcessRef
         )

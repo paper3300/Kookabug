@@ -1,6 +1,7 @@
 // 화면 지도 탭 (M7 계획 3.14, 시안 ScreenMap): 위 줄 범례(있는 출처만)·요약, 점 격자 위 카드와 이동 간선
 // (가 본 이동 실선·안 가 본 이동 점선 "아직 안 가 봄"·합치기 후보 이동 보라 점선·실행 기록 주황), 선택 카드에
-// 걸린 간선은 파랑. 카드를 끌면 자리를 기억한다(.kookabug/screen-map.json). 오른쪽 단추로 끌면 화면 이동(UX4). 오른쪽 아래 확대 단추
+// 걸린 간선은 파랑. 카드를 끌면 자리를 기억한다(.kookabug/screen-map.json). 오른쪽 단추로 끌면 화면 이동(UX4). 오른쪽 아래 확대 단추.
+// UX15: 같은 두 카드 사이 이동은 선 하나(이름표를 누르면 속성 탭에 전부), 반대 방향 선은 휘게, 도착이 여럿인 입력은 ⚠
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { useRightDragPan } from "../app/rightDragPan";
 import { autoLayout, bounds, edgePath, fitZoom, mergeLayout, nextZoom, type Point } from "./layout";
@@ -8,18 +9,19 @@ import { openFileTab } from "../store/tabs";
 import {
   cardTitle,
   closePromote,
-  edgeSource,
-  isWaitEdge,
+  edgeGroups,
   legend,
   loadLayout,
   loadMap,
   mapSummary,
   moveCard,
   select,
+  selectEdge,
   setNotice,
   setZoom,
   SOURCE_LABEL,
   useMap,
+  type EdgeGroup,
 } from "./mapStore";
 import { PromoteDialog } from "./PromoteDialog";
 import { ScreenCard, SOURCE_CLASS } from "./ScreenCard";
@@ -38,11 +40,78 @@ export function useMapPositions(): { positions: Map<string, Point>; auto: Map<st
   return { positions, auto };
 }
 
+/** 이동 선과 이름표 (UX15 D): 같은 두 카드 사이 이동은 선 하나·이름표 "… 외 N", 반대 방향 선은 휘어 겹치지 않게.
+ * 이름표를 누르면 그 묶음을 골라 속성 탭에 이동 전부를 보인다. 같은 입력이 다른 도착으로도 가면 `data-branch` */
+export function MapEdges({
+  groups,
+  positions,
+  selected,
+  selectedEdge,
+  size,
+}: {
+  groups: readonly EdgeGroup[];
+  positions: ReadonlyMap<string, Point>;
+  selected: string | null;
+  selectedEdge: string | null;
+  size: { width: number; height: number };
+}) {
+  const drawn = groups.flatMap((g) => {
+    const from = positions.get(g.from);
+    const to = positions.get(g.to);
+    if (from === undefined || to === undefined) return [];
+    const active = g.key === selectedEdge || (selected !== null && (g.from === selected || g.to === selected));
+    return [{ g, active, ...edgePath(from, to, g.bend) }];
+  });
+  return (
+    <>
+      <svg className={css.edges} width={size.width} height={size.height} aria-hidden="true">
+        {drawn.map(({ g, d, active }) => (
+          <path
+            key={g.key}
+            d={d}
+            className={css.edge}
+            data-part="map-edge"
+            data-from={g.from}
+            data-to={g.to}
+            data-count={g.edges.length}
+            data-status={g.status}
+            data-source={g.source}
+            data-pending={g.pending}
+            data-via={g.wait ? "wait" : undefined}
+            data-branch={g.branch ?? undefined}
+            data-active={active}
+          />
+        ))}
+      </svg>
+      {drawn.map(({ g, label }) => (
+        <div
+          key={g.key}
+          className={css.edgeLabel}
+          style={{ left: label.x, top: label.y }}
+          data-part="map-edge-label"
+          data-status={g.status}
+          data-via={g.wait ? "wait" : undefined}
+          data-branch={g.branch ?? undefined}
+          data-selected={g.key === selectedEdge}
+          title={g.branch === "unexplained" ? "같은 입력이 다른 화면으로도 가요 (조건 없음)" : undefined}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={() => selectEdge(g.key)}
+        >
+          {g.branch === "unexplained" ? "⚠ " : ""}
+          {g.label}
+        </div>
+      ))}
+    </>
+  );
+}
+
 export function ScreenMapTab() {
   const map = useMap((s) => s.map);
   const error = useMap((s) => s.error);
   const loading = useMap((s) => s.loading);
   const selected = useMap((s) => s.selected);
+  const selectedEdge = useMap((s) => s.selectedEdge);
+  const groups = useMemo(() => (map === null ? [] : edgeGroups(map.edges)), [map]);
   const savedZoom = useMap((s) => s.layout.zoom);
   const canvasRef = useRef<HTMLDivElement>(null);
   const [fitted, setFitted] = useState<number | null>(null);
@@ -149,50 +218,7 @@ export function ScreenMapTab() {
         ) : (
           <div style={{ width: size.width * zoom, height: size.height * zoom }}>
             <div className={css.stage} style={{ width: size.width, height: size.height, transform: `scale(${zoom})` }}>
-              <svg className={css.edges} width={size.width} height={size.height} aria-hidden="true">
-                {map.edges.map((e, i) => {
-                  if (e.to === null) return null;
-                  const from = positions.get(e.from);
-                  const to = positions.get(e.to);
-                  if (from === undefined || to === undefined) return null;
-                  const { d } = edgePath(from, to);
-                  const active = selected !== null && (e.from === selected || e.to === selected);
-                  return (
-                    <path
-                      key={i}
-                      d={d}
-                      className={css.edge}
-                      data-part="map-edge"
-                      data-from={e.from}
-                      data-to={e.to}
-                      data-status={e.status}
-                      data-source={edgeSource(e)}
-                      data-pending={e.pending === true}
-                      data-via={isWaitEdge(e) ? "wait" : undefined}
-                      data-active={active}
-                    />
-                  );
-                })}
-              </svg>
-              {map.edges.map((e, i) => {
-                if (e.to === null) return null;
-                const from = positions.get(e.from);
-                const to = positions.get(e.to);
-                if (from === undefined || to === undefined) return null;
-                const { label } = edgePath(from, to);
-                return (
-                  <div
-                    key={i}
-                    className={css.edgeLabel}
-                    style={{ left: label.x, top: label.y }}
-                    data-part="map-edge-label"
-                    data-status={e.status}
-                    data-via={isWaitEdge(e) ? "wait" : undefined}
-                  >
-                    {e.status === "untried" ? "아직 안 가 봄" : e.label}
-                  </div>
-                );
-              })}
+              <MapEdges groups={groups} positions={positions} selected={selected} selectedEdge={selectedEdge} size={size} />
               {map.screens.map((card) => {
                 const p = positions.get(card.node);
                 if (p === undefined) return null;

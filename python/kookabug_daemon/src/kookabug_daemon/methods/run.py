@@ -25,6 +25,7 @@ from kookabug_daemon.agent_view import mask_run_summary
 from kookabug_daemon.documents import resolve_path
 from kookabug_daemon.methods import Call, MethodSpec
 from kookabug_daemon.methods.graph import request_int
+from kookabug_daemon.run_progress import progress
 from kookabug_daemon.runs import StartRequest
 
 __all__ = ["METHODS"]
@@ -67,8 +68,15 @@ async def _start(call: Call) -> dict[str, Any]:
         # UX7 D: 켜져 있는 게임에 붙여 실행 (source agent_attach)
         attach=params.get("attach") is True,
         from_node=None if params.get("from_node") is None else str(params["from_node"]),
+        # UX16 E1: 실행이 띄운 게임을 실행 끝에 끄지 않고 이 주체의 게임으로
+        keep_game=params.get("keep_game") is True,
     )
-    return await asyncio.to_thread(call.daemon.run_manager.start, request)
+    # UX16 F1: 시작 전에 이미 떠 있는 같은 실행 파일의 낯선 프로세스 (거부하지 않고 알리기만)
+    foreign = await asyncio.to_thread(call.daemon.run_manager.foreign_games, request.profile)
+    started = await asyncio.to_thread(call.daemon.run_manager.start, request)
+    if foreign:
+        started = {**started, "foreign_game_pids": foreign}
+    return started
 
 
 async def _cancel(call: Call) -> dict[str, Any]:
@@ -77,32 +85,76 @@ async def _cancel(call: Call) -> dict[str, Any]:
 
 
 WAIT_STEP_S: Final = 0.2
-MAX_WAIT_MS: Final = 60_000
+MAX_WAIT_MS: Final = 600_000
+"""UX16 A1: 질문 기다리기(`question.wait`)와 같은 상한 — 실행 하나를 호출 한 번으로 기다린다."""
+ATTENTION_GRACE_S: Final = 3.0
+"""주의 사건을 본 뒤 실행이 곧 끝나는지 더 보는 시간 (끝나면 끝난 결과로 돌려준다)."""
+
+
+def _progress(call: Call, status: Mapping[str, Any], since_seq: int) -> dict[str, Any]:
+    manager = call.daemon.run_manager
+    events = manager.recent_events(_run_id(call))
+    return progress(
+        Path(str(status["run_dir"])),
+        str(status["graph"]),
+        events,
+        started_at=status.get("started_at"),
+        since_seq=since_seq,
+    )
 
 
 async def _status(call: Call) -> dict[str, Any]:
     """`wait_ms`(UX7 E)면 끝나기를 daemon 안에서 기다린다 — MCP 호출 한 번이 요청 한 번이다(작업
     활동 목록·도구 호출 수가 안쪽 폴링을 세지 않는다). 작업 연결이면 기다리는 동안 작업 상태에
-    "실행 끝나기 기다림"을 둔다."""
+    "실행 끝나기 기다림"을 둔다.
+
+    UX16 A1: 최대 10분. `until`이 `attention`(기본)이면 기다리는 동안 주의 사건(처리 안 된 fail·
+    재시도 끝 실패·오류·창 바뀜·취소 요청·제어 끊김·낯선 같은 게임 프로세스 — 다음 노드를 이은
+    fail 갈래와 재시도 중간 `attempt.end`는 아님, `run_progress.is_attention`)이 생겨도 바로
+    돌려준다. 결과 `progress`에 지금 노드·경과·마지막 주의 사건 몇 줄 (`run_progress`)."""
     manager = call.daemon.run_manager
     status = await asyncio.to_thread(manager.status, _run_id(call))
     wait_ms = min(int(call.params.get("wait_ms") or 0), MAX_WAIT_MS)
+    until = str(call.params.get("until") or "attention")
+    since = int(status.get("last_seq") or 0)
+    # 진행 요약은 Agent에게만 (UI는 이벤트 구독으로 본다 — 스냅샷 읽기를 아낀다)
+    agent = call.principal.kind == "agent"
     if wait_ms <= 0 or status.get("state") == "ended":
-        return status
+        if not agent:
+            return status
+        return {**status, "progress": await asyncio.to_thread(_progress, call, status, since)}
     loop = asyncio.get_running_loop()
     deadline = loop.time() + wait_ms / 1000
     job = call.principal.job
     jobs = call.daemon.jobs if job is not None else None
     if jobs is not None and job is not None:
         jobs.set_waiting(job, "run")
+    summary: dict[str, Any] = {}
+    seen = since
     try:
         while status.get("state") != "ended" and loop.time() < deadline:
             await asyncio.sleep(WAIT_STEP_S)
             status = await asyncio.to_thread(manager.status, _run_id(call))
+            last = int(status.get("last_seq") or 0)
+            if agent and until == "attention" and status.get("state") != "ended" and last > seen:
+                seen = last
+                summary = await asyncio.to_thread(_progress, call, status, since)
+                if summary["new_attention"] > 0:
+                    # 주의 사건 바로 뒤 실행이 끝나면(처리하지 않은 fail 등) 끝난 결과를 준다 —
+                    # 곧 끝날 실행에 호출을 한 번 더 쓰지 않게
+                    grace = min(deadline, loop.time() + ATTENTION_GRACE_S)
+                    while status.get("state") != "ended" and loop.time() < grace:
+                        await asyncio.sleep(WAIT_STEP_S)
+                        status = await asyncio.to_thread(manager.status, _run_id(call))
+                    break
     finally:
         if jobs is not None and job is not None:
             jobs.set_waiting(job, None)
-    return status
+    if not agent:
+        return status
+    if not summary or status.get("state") == "ended" or until != "attention":
+        summary = await asyncio.to_thread(_progress, call, status, since)
+    return {**status, "progress": summary}
 
 
 def _list_sync(call: Call) -> dict[str, Any]:

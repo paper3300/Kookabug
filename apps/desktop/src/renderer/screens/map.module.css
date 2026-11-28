@@ -131,7 +131,36 @@
   font-size: 12px;
   color: var(--kb-map-label-fg);
   white-space: nowrap;
-  pointer-events: none;
+  cursor: pointer;
+}
+
+.edgeLabel[data-selected="true"] {
+  border-color: var(--kb-map-edge-active);
+}
+
+/* 같은 입력이 다른 도착으로도 감 (UX15 E): 조건 없음은 경고색, 조건(note)이 있으면 약하게 */
+.edge[data-branch="unexplained"] {
+  stroke: var(--kb-status-warn);
+}
+
+.edgeLabel[data-branch="unexplained"] {
+  border-color: var(--kb-status-warn);
+  color: var(--kb-banner-warn-fg);
+}
+
+.edgeLabel[data-branch="noted"] {
+  border-style: dashed;
+}
+
+.moveList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.moveItem[data-branch="unexplained"] {
+  color: var(--kb-banner-warn-fg);
 }
 
 .card {

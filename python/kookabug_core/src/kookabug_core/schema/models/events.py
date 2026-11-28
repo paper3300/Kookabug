@@ -433,6 +433,46 @@ class DebugResumeEvent(BaseModel):
     t: Timestamp
 
 
+class ForeignGameProcessEvent(BaseModel):
+    """
+    UX16 F1: 실행 중 게임 설정의 실행 파일과 같은 경로의 프로세스가 새로 떴다 — 이 실행·Kookabug이 기억하는 게임이 아니다(다른 작업·사람). 끄지 않는다
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    at: Annotated[str, Field(description="본 시각 (로컬 hh:mm:ss)")]
+    event: Literal["foreign_game_process"]
+    pid: Annotated[int, Field(ge=0)]
+    run: RunId
+    seq: Seq
+    t: Timestamp
+
+
+class GameKeptEvent(BaseModel):
+    """
+    UX16 E1: keep_game 실행이 게임을 띄웠다 — 실행이 끝나도 끄지 않고 실행을 부른 주체의 게임으로 넘긴다 (그래프의 게임 종료 노드가 끄면 그대로 끝난다)
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    created: Annotated[str, Field(description="프로세스 생성 시각 (FILETIME 10진, 모르면 빈 글)")]
+    event: Literal["game.kept"]
+    executable: str
+    job: Annotated[
+        str | None,
+        Field(
+            description="이 게임만의 이름 있는 Job (실행 Job 밖 — daemon이 이름으로 열어 이어받는다). 빠져나가기를 못 했으면 없다"
+        ),
+    ] = None
+    pid: Annotated[int, Field(ge=0)]
+    run: RunId
+    seq: Seq
+    step: StepId
+    t: Timestamp
+
+
 class InputDownEvent(BaseModel):
     """
     입력 액터가 백엔드에 누르기를 보내기 전에 쓴다
@@ -657,6 +697,8 @@ class Event(
         | WorkerExitEvent
         | CheatCallEvent
         | WindowChangedEvent
+        | GameKeptEvent
+        | ForeignGameProcessEvent
         | RunEndEvent
     ]
 ):
@@ -677,6 +719,8 @@ class Event(
         | WorkerExitEvent
         | CheatCallEvent
         | WindowChangedEvent
+        | GameKeptEvent
+        | ForeignGameProcessEvent
         | RunEndEvent,
         Field(
             description="events.jsonl 한 줄 (실행 이벤트 하나). event 값으로 종류를 고른다",

@@ -122,7 +122,7 @@ def start_mcp(spawned: Spawned, root: Path, tmp_path: Path) -> Iterator[Start]:
 
 def run_and_wait(mcp: McpClient, path: str, key: str) -> dict[str, Any]:
     started = mcp.data("kb_run_start", {"path": path, "idempotency_key": key})
-    status = mcp.data("kb_run_status", {"run": started["run"], "wait_ms": WAIT_MS})
+    status = mcp.data("kb_run_status", {"run": started["run"], "wait_ms": WAIT_MS, "until": "end"})
     assert status["state"] == "ended", status
     return status
 
@@ -163,7 +163,7 @@ def test_run_start_idempotent_retry(root: Path, daemon: ThreadDaemon, start_mcp:
     first = mcp.data("kb_run_start", {"path": GRAPH, "idempotency_key": "same-key"})
     again = mcp.data("kb_run_start", {"path": GRAPH, "idempotency_key": "same-key"})
     assert again["run"] == first["run"]
-    mcp.data("kb_run_status", {"run": first["run"], "wait_ms": WAIT_MS})
+    mcp.data("kb_run_status", {"run": first["run"], "wait_ms": WAIT_MS, "until": "end"})
     folders = [p for p in (root / "runs").iterdir() if p.is_dir()]
     assert len(folders) == 1
     # idempotency_key는 필수 (도구 입력 형식 오류 → JSON-RPC -32602)

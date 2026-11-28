@@ -64,6 +64,8 @@ const TOOL_TEXT: Record<string, string> = {
   // UX7
   kb_explore_step: "탐색 한 걸음",
   kb_question_wait: "질문 답 기다리기",
+  // UX14
+  kb_test_account_create: "테스트 계정 만들기",
   kb_job_progress: "단계 시작",
   kb_wiki_read: "위키 읽기",
 };
@@ -73,11 +75,22 @@ export function toolText(tool: string): string {
   return TOOL_TEXT[tool] ?? tool;
 }
 
-/** 도구 한 번 → "위키 쓰기: wiki/overview.md" (실패면 뒤에 "· 실패 (코드)") */
+/** 활동 결과 `waiting`: 질문 답 기다리기가 사람 답을 기다리기 시작했다 (UX13 A4 — 실패 아님) */
+export const WAITING = "waiting";
+
+/** 실패 줄인가 (ok·waiting이 아니다) */
+export function activityFailed(result: string): boolean {
+  return result !== "ok" && result !== WAITING;
+}
+
+/** 도구 한 번 → "위키 쓰기: wiki/overview.md" (실패면 뒤에 "· 실패 (코드)", 대기 시작이면 "· 사람 답 대기 중") */
 export function activityText(e: Pick<ActivityEntry, "tool" | "result" | "target">): string {
   const what = TOOL_TEXT[e.tool] ?? e.tool;
   const head = e.target !== "" ? `${what}: ${e.target}` : what;
-  return e.result === "ok" ? head : `${head} · 실패 (${e.result})`;
+  // UX14 B3: 대상은 만든 키 이름
+  if (e.tool === "kb_test_account_create" && e.result === "ok") return `테스트 계정을 새로 만들었다 (키 ${e.target})`;
+  if (e.result === "ok") return head;
+  return e.result === WAITING ? `${head} · 사람 답 대기 중` : `${head} · 실패 (${e.result})`;
 }
 
 /** 머리 요약: "12분 · 실행 3 · 도구 호출 41" */
